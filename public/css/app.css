@@ -354,6 +354,23 @@ html, body {
   color: var(--ink);
 }
 
+/* Søge-sheet forankret øverst, så resultater ikke gemmes bag tastaturet */
+.overlay.overlay--top { align-items: flex-start; }
+
+.sheet.sheet--top {
+  height: calc(100dvh - var(--safe-top) - 12px);
+  max-height: none;
+  margin-top: calc(var(--safe-top) + 12px);
+}
+
+.sheet--top .sheet-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  padding-top: 4px;
+}
+
 /* modal-root2 ligger over modal-root */
 #modal-root2 .overlay { z-index: 300; }
 

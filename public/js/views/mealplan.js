@@ -568,8 +568,9 @@ async function openRecipePicker(date, mealType, currentId, onDone) {
       </div>`;
   } else {
     const searchWrap = document.createElement('div');
+    searchWrap.className = 'sheet-search';
     searchWrap.innerHTML = `
-      <div class="search-bar" style="margin:4px 0 10px">
+      <div class="search-bar" style="margin:0 0 10px">
         <span class="search-icon">🔍</span>
         <input type="text" placeholder="Søg opskrift…" id="picker-search">
       </div>`;
@@ -605,9 +606,11 @@ async function openRecipePicker(date, mealType, currentId, onDone) {
 
     const list = document.createElement('div');
     list.style.paddingBottom = '8px';
+    const chipsEl = top.length > 0 ? frag.lastElementChild : null;
 
     const renderList = (filter = '') => {
       list.innerHTML = '';
+      if (chipsEl) chipsEl.style.display = filter ? 'none' : 'flex';
       const filtered = allRecipes.filter(r =>
         r.name.toLowerCase().includes(filter.toLowerCase())
       );
@@ -641,6 +644,10 @@ async function openRecipePicker(date, mealType, currentId, onDone) {
 
   const labels = { breakfast: 'Morgenmad', lunch: 'Frokost', dinner: 'Aftensmad' };
   openSheet(`Vælg ${labels[mealType]}`, frag);
+  if (allRecipes.length > 0) {
+    document.querySelector('#modal-root .overlay').classList.add('overlay--top');
+    document.querySelector('#modal-root .sheet').classList.add('sheet--top');
+  }
 }
 
 // ── Print madplan ────────────────────────────────────────────────
