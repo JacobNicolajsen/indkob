@@ -284,12 +284,13 @@ export function wireStepper(root, value, onChange) {
   }));
 }
 
-// ── Print via Blob-URL — virker i PWA/webapp på iOS ─────────────
-// Navigerer samme tab til en blob: HTML-side med toolbar.
-// Brugeren trykker Print eller bruger Del-knappen i Safari.
+// ── Printvisning ─────────────────────────────────────────────────
+// Vises som et lag i selve appen: installerede apps og flere browsere afviser
+// at navigere til en blob:-side. Shadow DOM holder appens og printets CSS adskilt;
+// app.css skjuler resten af appen, når der printes.
 
 export async function printHtml(bodyHtml) {
-  // Luk sheets og lad deres history.back() falde på plads, ellers afbryder den navigationen
+  // Luk sheets og lad deres history.back() falde på plads, ellers lukker den printvisningen igen
   if (history.state?.sheet) {
     const settled = new Promise(r => {
       addEventListener('popstate', r, { once: true });
@@ -299,16 +300,14 @@ export async function printHtml(bodyHtml) {
     closeSheet();
     await settled;
   }
+  if (document.getElementById('print-root')) return;
 
-  const fullHtml = `<!DOCTYPE html><html lang="da">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Print</title>
+  const host = el('<div id="print-root" role="dialog" aria-modal="true" aria-label="Printvisning"></div>');
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = `
   <style>
-    *{box-sizing:border-box;margin:0;padding:0}
     .ptb{
-      position:fixed;top:0;left:0;right:0;
+      position:sticky;top:0;
       background:#064E3B;color:#fff;
       display:flex;align-items:center;gap:12px;
       padding:calc(env(safe-area-inset-top,0px) + 8px) 16px 8px;z-index:100;
@@ -319,19 +318,31 @@ export async function printHtml(bodyHtml) {
       font:600 1rem system-ui,sans-serif;cursor:pointer;
     }
     .ptb .pbtn{background:#fff;color:#064E3B;border-color:#fff}
-    body{padding-top:64px}
-    @media print{.ptb{display:none}body{padding-top:0}}
+    @media print{.ptb{display:none}}
   </style>
-</head>
-<body>
   <div class="ptb">
-    <button onclick="history.back()">Tilbage</button>
-    <button class="pbtn" onclick="window.print()">Print</button>
+    <button type="button" data-back>Tilbage</button>
+    <button type="button" class="pbtn">Print</button>
   </div>
-  ${bodyHtml}
-</body>
-</html>`;
+  <div id="print-overlay">${bodyHtml}</div>`;
 
-  const blob = new Blob([fullHtml], { type: 'text/html' });
-  window.location.href = URL.createObjectURL(blob);
+  const opener = document.activeElement;
+  const app = document.getElementById('app');
+  const onKey = e => { if (e.key === 'Escape') history.back(); };
+
+  // Egen post i historikken, så telefonens tilbage-knap lukker visningen
+  history.pushState({ ...history.state, print: true }, '');
+  addEventListener('popstate', () => {
+    removeEventListener('keydown', onKey);
+    host.remove();
+    app.inert = false;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }, { once: true });
+  addEventListener('keydown', onKey);
+
+  root.querySelector('[data-back]').addEventListener('click', () => history.back());
+  root.querySelector('.pbtn').addEventListener('click', () => window.print());
+  app.inert = true;
+  document.body.appendChild(host);
+  root.querySelector('.pbtn').focus({ preventScroll: true });
 }

@@ -981,3 +981,19 @@ button.list-item:active { background: var(--surface-2); }
   /* Stadig synligt at der arbejdes */
   .spinner { animation: spin 2s linear infinite !important; }
 }
+
+/* ── Printvisning (indholdet har sin egen CSS i ui.js) ─────────── */
+#print-root {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  overflow-y: auto;
+  color-scheme: light;
+  background: #FFFFFF;
+}
+
+@media print {
+  html, body { height: auto; overflow: visible; background: #FFFFFF; }
+  body:has(#print-root) > :not(#print-root) { display: none; }
+  #print-root { position: static; overflow: visible; }
+}

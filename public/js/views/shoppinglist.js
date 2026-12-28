@@ -231,7 +231,7 @@ async function shareList() {
 
   const groups = {};
   for (const item of unchecked) {
-    const cat = item.shop_category || 'Andet';
+    const cat = SHOP_CATEGORIES.includes(item.shop_category) ? item.shop_category : 'Andet';
     (groups[cat] ||= []).push(item);
   }
 
@@ -301,7 +301,7 @@ function printShoppingList() {
 
   const groups = {};
   for (const item of items) {
-    const cat = item.shop_category || 'Andet';
+    const cat = SHOP_CATEGORIES.includes(item.shop_category) ? item.shop_category : 'Andet';
     if (!groups[cat]) groups[cat] = [];
     groups[cat].push(item);
   }
