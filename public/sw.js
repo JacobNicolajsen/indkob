@@ -1,9 +1,12 @@
-const CACHE = 'indkob-v12';
+const CACHE = 'indkob-v13';
 
 const STATIC = [
   '/indkob/',
   '/indkob/js/app.js',
   '/indkob/js/api.js',
+  '/indkob/js/ui.js',
+  '/indkob/js/icons.js',
+  '/indkob/js/productFields.js',
   '/indkob/js/constants.js',
   '/indkob/js/recipeFormat.js',
   '/indkob/js/views/mealplan.js',

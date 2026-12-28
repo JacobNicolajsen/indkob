@@ -7,54 +7,45 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Indkøb">
-  <meta name="theme-color" content="#1E1410">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#064E3B">
   <base href="/indkob/">
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/icon.svg">
   <title>Indkøbsassistent</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;0,700;1,400&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Nunito+Sans:wght@400;600;700&family=Rubik:wght@500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
   <div id="app">
+    <a class="skip-link" href="#/" onclick="event.preventDefault(); document.getElementById('view-container').focus()">Spring til indhold</a>
+
     <header id="top-bar">
       <div id="top-left"></div>
       <h1 id="page-title">Madplan</h1>
       <div id="top-actions"></div>
     </header>
 
-    <main id="view-container"></main>
-
-    <nav id="bottom-nav">
-      <button class="nav-btn active" data-view="mealplan">
-        <span class="nav-icon">📅</span>
-        <span>Madplan</span>
-      </button>
-      <button class="nav-btn" data-view="recipes">
-        <span class="nav-icon">📖</span>
-        <span>Opskrifter</span>
-      </button>
-      <button class="nav-btn" data-view="staples">
-        <span class="nav-icon">🧺</span>
-        <span>Basisvarer</span>
-      </button>
-      <button class="nav-btn" data-view="shoppinglist">
-        <span class="nav-icon">🛒</span>
-        <span>Indkøb</span>
-      </button>
-      <button class="nav-btn" data-view="more">
-        <span class="nav-icon">⚙️</span>
-        <span>Mere</span>
-      </button>
+    <!-- Ikoner indsættes af app.js ud fra data-icon -->
+    <nav id="main-nav" aria-label="Hovedmenu">
+      <button class="nav-btn" type="button" data-view="mealplan" data-icon="calendar"><span>Madplan</span></button>
+      <button class="nav-btn" type="button" data-view="recipes" data-icon="book"><span>Opskrifter</span></button>
+      <button class="nav-btn" type="button" data-view="staples" data-icon="basket"><span>Basisvarer</span></button>
+      <button class="nav-btn" type="button" data-view="shoppinglist" data-icon="cart"><span>Indkøb</span></button>
+      <button class="nav-btn" type="button" data-view="more" data-icon="menu"><span>Mere</span></button>
     </nav>
+
+    <main id="view-container" tabindex="-1"></main>
   </div>
 
-  <!-- Modal overlay lag 1 (sheets) -->
+  <!-- Lag 1: sheets -->
   <div id="modal-root"></div>
-  <!-- Modal overlay lag 2 (picker oven på sheet) -->
+  <!-- Lag 2: vælger/bekræftelse oven på et sheet -->
   <div id="modal-root2"></div>
+  <!-- Beskeder læses op af skærmlæsere -->
+  <div id="toast-root" role="status" aria-live="polite"></div>
 
   <script type="module" src="js/app.js"></script>
 </body>

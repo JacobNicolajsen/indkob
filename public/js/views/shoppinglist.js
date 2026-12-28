@@ -1,17 +1,10 @@
-import { shoppinglist as api, products as productsApi, settings as settingsApi, ai } from '../api.js';
-import { openSheet, closeSheet, toast, setTopActions, printHtml, esc } from '../app.js';
-import { UNITS } from '../constants.js';
-
-const SHOP_CATEGORIES = [
-  'Frugt & Grønt', 'Kød & Fisk', 'Mejeri & Æg', 'Brød & Bageri',
-  'Kolonial', 'Frost', 'Drikkevarer', 'Husholdning', 'Andet'
-];
-
-const CAT_ICONS = {
-  'Frugt & Grønt': '🥕', 'Kød & Fisk': '🥩', 'Mejeri & Æg': '🥛',
-  'Brød & Bageri': '🍞', 'Kolonial': '🥫', 'Frost': '❄️',
-  'Drikkevarer': '🍺', 'Husholdning': '🧴', 'Andet': '📦'
-};
+import { shoppinglist as api, settings as settingsApi, ai } from '../api.js';
+import {
+  el, esc, icon, catIcon, categorySections, amountText, openSheet, closeSheet, confirmDelete, toast,
+  setTopActions, fab, printHtml, loadingHtml, emptyHtml, errorHtml, withBusy, fieldError,
+} from '../ui.js';
+import { SHOP_CATEGORIES, CAT_EMOJI, catOptions } from '../constants.js';
+import { productFields } from '../productFields.js';
 
 let items = [];
 let categoryOrder = null; // brugerdefineret butik-rækkefølge (fra settings)
@@ -24,354 +17,183 @@ function orderedCategories() {
 }
 
 export async function renderShoppinglist(container) {
-  container.innerHTML = '<div style="padding:24px;text-align:center;color:var(--ink-muted)">Henter indkøbsliste…</div>';
-
-  setTopActions(`
-    <button class="top-action" id="btn-shop-print" title="Print indkøbsliste">🖨️</button>
-    <button class="top-action" id="btn-shop-menu"  title="Muligheder">⋯</button>
-  `);
+  setTopActions([
+    { icon: 'printer', label: 'Print indkøbsliste', onClick: printShoppingList },
+    { icon: 'more',    label: 'Flere muligheder',   onClick: () => showMenu(container) },
+  ]);
+  container.innerHTML = loadingHtml('Henter indkøbsliste…');
 
   try {
-    items = await api.list();
+    const [list, settings] = await Promise.all([api.list(), settingsApi.getAll().catch(() => null)]);
+    items = list;
+    try { if (settings) categoryOrder = JSON.parse(settings.category_order || 'null'); } catch { /* behold */ }
   } catch (e) {
-    container.innerHTML = `<div class="card" style="color:red">${esc(e.message)}</div>`;
+    container.innerHTML = errorHtml(e.message);
     return;
   }
-
-  // Hent butik-rækkefølge (én gang pr. session er nok, men billigt at opdatere)
-  try {
-    const s = await settingsApi.getAll();
-    categoryOrder = s.category_order ? JSON.parse(s.category_order) : null;
-  } catch { /* behold default */ }
-
   renderList(container);
-
-  document.getElementById('btn-shop-print')?.addEventListener('click', () => {
-    printShoppingList();
-  });
-  document.getElementById('btn-shop-menu')?.addEventListener('click', () => {
-    showMenu(container);
-  });
 }
 
 function renderList(container) {
-  container.innerHTML = '';
+  const add = fab('Tilføj vare', () => openAddItemSheet(container));
 
   if (items.length === 0) {
-    container.innerHTML = `
-      <div style="text-align:center;padding:60px 20px;color:var(--ink-muted)">
-        <div style="font-size:3.5rem;margin-bottom:16px">🛒</div>
-        <div style="font-weight:600;font-size:1.05rem;margin-bottom:6px">Indkøbslisten er tom</div>
-        <div style="font-size:0.9rem">Generer fra madplanen eller tilføj varer manuelt</div>
-      </div>`;
-  } else {
-    // Gruppér
-    const groups = {};
-    for (const item of items) {
-      const cat = item.shop_category || 'Andet';
-      if (!groups[cat]) groups[cat] = [];
-      groups[cat].push(item);
-    }
-
-    const unchecked = items.filter(i => !i.checked).length;
-    const summary = document.createElement('div');
-    summary.style.cssText = 'padding:12px 16px 4px;font-size:0.85rem;color:#6B7280';
-    summary.textContent = `${unchecked} af ${items.length} varer mangler`;
-    container.appendChild(summary);
-
-    for (const cat of orderedCategories()) {
-      if (!groups[cat]) continue;
-      const section = document.createElement('div');
-      section.innerHTML = `<div class="section-header">${CAT_ICONS[cat] || '📦'} ${cat}</div>`;
-
-      const listEl = document.createElement('div');
-      listEl.style.cssText = 'background:#fff;border-radius:12px;margin:0 16px 8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,0.06)';
-
-      for (const item of groups[cat]) {
-        listEl.appendChild(buildShopItem(item, container));
-      }
-
-      section.appendChild(listEl);
-      container.appendChild(section);
-    }
+    container.innerHTML = emptyHtml('cart', 'Indkøbslisten er tom',
+      'Sæt retter på madplanen, så kommer ingredienserne her. Du kan også tilføje varer selv.');
+    container.appendChild(add);
+    return;
   }
 
-  // FAB — tilføj vare
-  const fab = document.createElement('button');
-  fab.className = 'fab';
-  fab.title = 'Tilføj vare';
-  fab.textContent = '+';
-  fab.addEventListener('click', () => openAddItemSheet(container));
-  container.appendChild(fab);
+  const progress = el(`
+    <div class="progress">
+      <div class="progress-text" role="status"><span></span><span></span></div>
+      <div class="progress-track" aria-hidden="true"><div class="progress-bar"></div></div>
+    </div>`);
+  const update = () => {
+    const done = items.filter(i => i.checked).length;
+    const left = items.length - done;
+    const [a, b] = progress.querySelectorAll('span');
+    a.textContent = left ? `${left} ${left === 1 ? 'vare' : 'varer'} tilbage` : 'Alt er i kurven';
+    b.textContent = `${done} af ${items.length}`;
+    progress.querySelector('.progress-bar').style.transform = `scaleX(${done / items.length})`;
+  };
+  update();
 
-  // Bund-padding
-  const spacer = document.createElement('div');
-  spacer.style.height = '80px';
-  container.appendChild(spacer);
+  container.replaceChildren(
+    progress,
+    categorySections(items, item => buildShopItem(item, container, update), orderedCategories()),
+    add,
+  );
 }
 
-function buildShopItem(item, container) {
-  const el = document.createElement('div');
-  el.className = `shop-item ${item.checked ? 'checked' : ''}`;
-  el.dataset.id = item.id;
+/** Hvilke retter varen hører til, fx "Lasagne (man 4.1)" */
+function sourcesText(item) {
+  if (item.source !== 'recipe' || !item.sources) return '';
+  try {
+    const srcs = typeof item.sources === 'string' ? JSON.parse(item.sources) : item.sources;
+    const DAY = ['søn', 'man', 'tir', 'ons', 'tor', 'fre', 'lør'];
+    return srcs.map(s => {
+      const d = new Date(s.date + 'T00:00:00');
+      return `${s.recipe_name} (${DAY[d.getDay()]} ${d.toLocaleDateString('da-DK', { day: 'numeric', month: 'numeric' })})`;
+    }).join(', ');
+  } catch { return ''; }
+}
 
-  const amountText = item.amount
-    ? `${Number(item.amount) % 1 === 0 ? item.amount : item.amount} ${item.unit || ''}`.trim()
-    : item.unit || '';
+function buildShopItem(item, container, update) {
+  const amount  = amountText(item);
+  const sources = sourcesText(item);
+  const li = el(`
+    <li class="shop-item">
+      <label class="shop-label">
+        <input type="checkbox" ${item.checked ? 'checked' : ''}>
+        <span class="shop-box">${icon('check', 'sm')}</span>
+        <span class="list-main">${esc(item.name)}${sources ? `<span class="list-sub">${esc(sources)}</span>` : ''}</span>
+        ${amount ? `<span class="list-meta">${esc(amount)}</span>` : ''}
+      </label>
+      <button class="icon-btn" type="button" aria-label="Fjern ${esc(item.name)}">${icon('x', 'sm')}</button>
+    </li>`);
 
-  // Kilde-labels (hvilke retter + datoer)
-  let sourcesHtml = '';
-  if (item.source === 'recipe' && item.sources) {
+  const box = li.querySelector('input');
+  box.addEventListener('change', async () => {
+    const checked = box.checked;
+    item.checked = checked;
+    update();
     try {
-      const srcs = typeof item.sources === 'string' ? JSON.parse(item.sources) : item.sources;
-      if (srcs?.length) {
-        const DAY = ['Søn','Man','Tir','Ons','Tor','Fre','Lør'];
-        const labels = srcs.map(s => {
-          const d   = new Date(s.date + 'T00:00:00');
-          const day = DAY[d.getDay()];
-          const dt  = d.toLocaleDateString('da-DK', { day:'numeric', month:'numeric' });
-          return esc(`${s.recipe_name} · ${day} ${dt}`);
-        });
-        sourcesHtml = `<span class="shop-sources">${labels.join(' &nbsp;·&nbsp; ')}</span>`;
-      }
-    } catch { /* ignorer parse-fejl */ }
-  }
-
-  el.innerHTML = `
-    <div class="shop-check" title="Marker"></div>
-    <div class="shop-name-wrap">
-      <span class="shop-name">${esc(item.name)}</span>
-      ${sourcesHtml}
-    </div>
-    ${amountText ? `<span class="shop-amount">${esc(amountText)}</span>` : ''}
-    <button class="shop-delete" title="Fjern">🗑</button>
-  `;
-
-  el.querySelector('.shop-check').addEventListener('click', async (e) => {
-    e.stopPropagation();
-    const newVal = !item.checked;
-    item.checked = newVal;
-    el.classList.toggle('checked', newVal);
-    try {
-      await api.toggleCheck(item.id, newVal);
-    } catch { item.checked = !newVal; el.classList.toggle('checked', !newVal); }
+      await api.toggleCheck(item.id, checked);
+    } catch {
+      item.checked = box.checked = !checked;
+      update();
+      toast('Kunne ikke gemme afkrydsningen. Prøv igen.');
+    }
   });
 
-  el.querySelector('.shop-delete').addEventListener('click', async (e) => {
-    e.stopPropagation();
-    await api.deleteItem(item.id);
+  li.querySelector('.icon-btn').addEventListener('click', async () => {
+    try { await api.deleteItem(item.id); }
+    catch (e) { toast('Kunne ikke fjerne: ' + e.message); return; }
     items = items.filter(i => i.id !== item.id);
     renderList(container);
   });
-
-  return el;
+  return li;
 }
 
 function openAddItemSheet(container) {
-  const frag = document.createElement('div');
-
-  const catOptions = SHOP_CATEGORIES.map(c =>
-    `<option value="${c}">${CAT_ICONS[c]} ${c}</option>`
-  ).join('');
-
-  frag.innerHTML = `
-    <div class="form-group">
-      <label class="form-label">Varenavn *</label>
-      <input class="form-input" id="item-name" placeholder="fx Mælk" autocomplete="off">
-      <div id="item-suggestions" style="margin-top:4px"></div>
-    </div>
-    <div style="display:flex;gap:10px">
-      <div class="form-group" style="flex:1">
-        <label class="form-label">Mængde</label>
-        <input class="form-input" id="item-amount" type="number" step="any" placeholder="2">
-      </div>
-      <div class="form-group" style="flex:1">
-        <label class="form-label">Enhed</label>
-        <input class="form-input" id="item-unit" placeholder="stk / L / kg">
-      </div>
-    </div>
-    <div class="form-group">
-      <label class="form-label">Kategori</label>
-      <select class="form-select" id="item-category">${catOptions}</select>
-    </div>
-    <button class="btn btn-primary btn-full" id="btn-add-item">Tilføj vare</button>
-    <button class="btn btn-outline btn-sm btn-full" id="btn-quick-toggle" style="margin-top:10px">
-      ✨ Skriv flere varer på én gang
-    </button>
-    <div id="quick-wrap" style="display:none;margin-top:10px">
-      <textarea class="form-textarea" id="quick-text" rows="3"
-        placeholder="fx 2 L mælk, rugbrød og 400 g hakket oksekød"></textarea>
-      <button class="btn btn-primary btn-full" id="btn-quick-go" style="margin-top:8px">Tilføj varer</button>
-      <div id="quick-status" style="margin-top:8px;font-size:0.85rem;color:var(--ink-muted)"></div>
-    </div>
-    <div style="height:12px"></div>
-  `;
-
+  const fields = productFields();
+  const frag = el(`
+    <div>
+      <button class="btn btn-primary btn-full" type="button" id="btn-add-item">Tilføj vare</button>
+      <details class="disclosure">
+        <summary>${icon('sparkles')}Skriv flere varer på én gang</summary>
+        <div class="form-group">
+          <label class="form-label" for="quick-text">Hvad mangler I?</label>
+          <textarea class="form-textarea" id="quick-text" rows="3"
+            placeholder="fx 2 L mælk, rugbrød og 400 g hakket oksekød"></textarea>
+        </div>
+        <button class="btn btn-secondary btn-full" type="button" id="btn-quick-go">Tilføj varerne</button>
+      </details>
+    </div>`);
+  frag.prepend(fields.el);
   openSheet('Tilføj vare', frag);
 
+  const addBtn = frag.querySelector('#btn-add-item');
+  addBtn.addEventListener('click', () => {
+    const data = fields.read();
+    if (!data) return;
+    withBusy(addBtn, 'Tilføjer…', async () => {
+      try {
+        const { id } = await api.addItem(data);
+        items.push({ ...data, id, checked: false, source: 'custom' });
+        closeSheet();
+        renderList(container);
+        toast(`${data.name} tilføjet`);
+      } catch (e) { toast('Fejl: ' + e.message); }
+    });
+  });
+
   // ── AI hurtig-tilføj: fritekst → varer ──────────────────────────
-  frag.querySelector('#btn-quick-toggle').addEventListener('click', () => {
-    const wrap = frag.querySelector('#quick-wrap');
-    wrap.style.display = wrap.style.display === 'none' ? 'block' : 'none';
-    if (wrap.style.display === 'block') frag.querySelector('#quick-text').focus();
-  });
-
-  frag.querySelector('#btn-quick-go').addEventListener('click', async () => {
-    const text = frag.querySelector('#quick-text').value.trim();
-    if (!text) { toast('Skriv hvad du mangler'); return; }
-
-    const goBtn  = frag.querySelector('#btn-quick-go');
-    const status = frag.querySelector('#quick-status');
-    goBtn.disabled = true;
-    status.textContent = 'Claude læser din tekst…';
-
-    try {
-      const { items: parsed } = await ai.parseItems(text);
-      for (const it of parsed) await api.addItem(it);
-      closeSheet();
-      toast(`${parsed.length} varer tilføjet`);
-      renderShoppinglist(container);
-    } catch (e) {
-      status.textContent = '⚠️ ' + e.message;
-      goBtn.disabled = false;
-    }
-  });
-
-  // Auto-komplet fra produktkatalog
-  let suggestTimeout;
-  frag.querySelector('#item-name').addEventListener('input', e => {
-    clearTimeout(suggestTimeout);
-    const q = e.target.value.trim();
-    const sugg = frag.querySelector('#item-suggestions');
-    if (!q) { sugg.innerHTML = ''; return; }
-
-    suggestTimeout = setTimeout(async () => {
-      let matches = [];
-      try { matches = await productsApi.list({ search: q }); } catch { return; }
-      matches = matches.slice(0, 6);
-      sugg.innerHTML = matches.map(m =>
-        `<div class="list-item" style="border-radius:8px;padding:10px 12px;font-size:0.9rem"
-              data-name="${esc(m.name)}" data-unit="${esc(m.default_unit)}" data-cat="${esc(m.shop_category)}">
-          ${CAT_ICONS[m.shop_category] || '📦'} ${esc(m.name)}
-          <span style="color:var(--ink-muted);font-size:0.8rem">${esc(m.default_unit)}</span>
-        </div>`
-      ).join('');
-
-      sugg.querySelectorAll('.list-item').forEach(el => {
-        el.addEventListener('click', () => {
-          frag.querySelector('#item-name').value = el.dataset.name;
-          frag.querySelector('#item-unit').value = el.dataset.unit;
-          const sel = frag.querySelector('#item-category');
-          [...sel.options].forEach(o => { if (o.value === el.dataset.cat) o.selected = true; });
-          sugg.innerHTML = '';
-        });
-      });
-    }, 250);
-  });
-
-  frag.querySelector('#btn-add-item').addEventListener('click', async () => {
-    const name = frag.querySelector('#item-name').value.trim();
-    if (!name) { toast('Navn er påkrævet'); return; }
-    try {
-      const newItem = await api.addItem({
-        name,
-        amount:        parseFloat(frag.querySelector('#item-amount').value) || null,
-        unit:          frag.querySelector('#item-unit').value.trim(),
-        shop_category: frag.querySelector('#item-category').value,
-      });
-      items.push({
-        id:            newItem.id,
-        name,
-        amount:        parseFloat(frag.querySelector('#item-amount').value) || null,
-        unit:          frag.querySelector('#item-unit').value.trim(),
-        shop_category: frag.querySelector('#item-category').value,
-        checked:       false,
-        source:        'custom'
-      });
-      closeSheet();
-      renderList(container);
-      toast(`${name} tilføjet`);
-    } catch (e) {
-      toast('Fejl: ' + e.message);
-    }
+  const text    = frag.querySelector('#quick-text');
+  const quickGo = frag.querySelector('#btn-quick-go');
+  frag.querySelector('details').addEventListener('toggle', e => { if (e.target.open) text.focus(); });
+  quickGo.addEventListener('click', () => {
+    if (!text.value.trim()) return fieldError(text, 'Skriv hvad du mangler');
+    withBusy(quickGo, 'Claude læser din tekst…', async () => {
+      try {
+        const { items: parsed } = await ai.parseItems(text.value.trim());
+        for (const it of parsed) await api.addItem(it);
+        closeSheet();
+        toast(`${parsed.length} ${parsed.length === 1 ? 'vare' : 'varer'} tilføjet`);
+        renderShoppinglist(container);
+      } catch (e) { fieldError(text, e.message); }
+    });
   });
 }
 
 function showMenu(container) {
-  const frag = document.createElement('div');
-  frag.innerHTML = `
-    <div style="padding-bottom:8px">
-      <div class="list-item" id="m-share">
-        <span style="font-size:1.3rem">📤</span>
-        <div>
-          <div style="font-weight:600">Del liste</div>
-          <div style="font-size:0.8rem;color:var(--ink-muted)">Send som tekst til fx Beskeder</div>
-        </div>
-      </div>
-      <div class="list-item" id="m-order">
-        <span style="font-size:1.3rem">🔀</span>
-        <div>
-          <div style="font-weight:600">Butik-rækkefølge</div>
-          <div style="font-size:0.8rem;color:var(--ink-muted)">Sortér kategorier efter din rute i butikken</div>
-        </div>
-      </div>
-      <div class="list-item" id="m-clear-checked">
-        <span style="font-size:1.3rem">✓</span>
-        <div>
-          <div style="font-weight:600">Fjern afkrydsede varer</div>
-          <div style="font-size:0.8rem;color:var(--ink-muted)">Beholder ikke-afkrydsede</div>
-        </div>
-      </div>
-      <div class="list-item" id="m-clear-all" style="color:#B71C1C">
-        <span style="font-size:1.3rem">🗑</span>
-        <div>
-          <div style="font-weight:600">Ryd hele listen</div>
-          <div style="font-size:0.8rem;color:var(--ink-muted)">Sletter alle varer</div>
-        </div>
-      </div>
-      <div class="list-item" id="m-library">
-        <span style="font-size:1.3rem">📚</span>
-        <div>
-          <div style="font-weight:600">Varebiblotek</div>
-          <div style="font-size:0.8rem;color:var(--ink-muted)">Administrer faste varer</div>
-        </div>
-      </div>
-    </div>
-  `;
+  const entries = [
+    { icon: 'share',    title: 'Del liste',              sub: 'Send som tekst til fx Beskeder',        run: shareList },
+    { icon: 'sort',     title: 'Butik-rækkefølge',       sub: 'Sortér efter din rute i butikken',      run: () => openOrderSheet(container) },
+    { icon: 'bookmark', title: 'Varebibliotek',          sub: 'Administrer faste varer',               run: openLibrarySheet },
+    { icon: 'checks',   title: 'Fjern afkrydsede varer', sub: 'Beholder det, I mangler',               run: () => clearList(container, true) },
+    { icon: 'trash',    title: 'Ryd hele listen',        sub: 'Sletter alle varer',      danger: true, run: () => clearList(container, false) },
+  ];
+  const frag = el('<ul class="list"></ul>');
+  frag.append(...entries.map(m => {
+    const li = el(`
+      <li><button class="list-item${m.danger ? ' list-item--danger' : ''}" type="button">
+        ${icon(m.icon)}<span class="list-main">${m.title}<span class="list-sub">${m.sub}</span></span>
+      </button></li>`);
+    li.firstElementChild.addEventListener('click', () => { closeSheet(); m.run(); });
+    return li;
+  }));
+  openSheet('Indkøbsliste', frag);
+}
 
-  openSheet('Indkøbsliste — muligheder', frag);
-
-  frag.querySelector('#m-share').addEventListener('click', async () => {
-    closeSheet();
-    await shareList();
-  });
-
-  frag.querySelector('#m-order').addEventListener('click', () => {
-    closeSheet();
-    openOrderSheet(container);
-  });
-
-  frag.querySelector('#m-clear-checked').addEventListener('click', async () => {
-    await api.clear(true);
-    items = items.filter(i => !i.checked);
-    closeSheet();
-    renderList(container);
-    toast('Afkrydsede varer fjernet');
-  });
-
-  frag.querySelector('#m-clear-all').addEventListener('click', async () => {
-    if (!confirm('Ryd hele indkøbslisten?')) return;
-    await api.clear(false);
-    items = [];
-    closeSheet();
-    renderList(container);
-    toast('Listen er ryddet');
-  });
-
-  frag.querySelector('#m-library').addEventListener('click', () => {
-    closeSheet();
-    openLibrarySheet(container);
-  });
+async function clearList(container, onlyChecked) {
+  if (!onlyChecked && !await confirmDelete('Ryd hele listen?', `Alle ${items.length} varer bliver slettet.`, 'Ryd listen')) return;
+  try { await api.clear(onlyChecked); }
+  catch (e) { toast('Fejl: ' + e.message); return; }
+  items = onlyChecked ? items.filter(i => !i.checked) : [];
+  renderList(container);
+  toast(onlyChecked ? 'Afkrydsede varer fjernet' : 'Listen er ryddet');
 }
 
 // ── Del liste som tekst (Web Share API med clipboard-fallback) ────
@@ -388,7 +210,7 @@ async function shareList() {
   const lines = [`🛒 Indkøbsliste ${new Date().toLocaleDateString('da-DK', { day: 'numeric', month: 'numeric' })}`];
   for (const cat of orderedCategories()) {
     if (!groups[cat]) continue;
-    lines.push('', `${CAT_ICONS[cat] || '📦'} ${cat}:`);
+    lines.push('', `${CAT_EMOJI[cat] || '📦'} ${cat}:`);
     for (const item of groups[cat]) {
       const amt = item.amount ? ` — ${item.amount} ${item.unit || ''}`.trimEnd() : (item.unit ? ` — ${item.unit}` : '');
       lines.push(`• ${item.name}${amt}`);
@@ -408,50 +230,41 @@ async function shareList() {
   }
 }
 
-// ── Butik-rækkefølge: sortér kategorier med ▲▼ ────────────────────
+// ── Butik-rækkefølge ─────────────────────────────────────────────
 function openOrderSheet(container) {
   const order = [...orderedCategories()];
-  const frag  = document.createElement('div');
+  const frag = el(`
+    <div class="stack">
+      <p class="hint">Flyt kategorierne, så de følger din rute gennem butikken. Rækkefølgen bruges i listen og ved print.</p>
+      <ol class="list"></ol>
+    </div>`);
+  const list = frag.querySelector('ol');
 
-  const save = async () => {
+  const move = async (idx, dir) => {
+    const cat = order[idx];
+    [order[idx], order[idx + dir]] = [order[idx + dir], order[idx]];
+    renderRows();
+    // Fokus følger kategorien, så den kan flyttes flere gange i træk
+    const row = list.children[idx + dir];
+    (row.querySelector(`[data-dir="${dir}"]:not(:disabled)`) || row.querySelector('button:not(:disabled)')).focus();
     categoryOrder = [...order];
+    renderList(container);
     try { await settingsApi.set('category_order', JSON.stringify(order)); }
-    catch (e) { toast('Kunne ikke gemme rækkefølgen: ' + e.message); }
+    catch (e) { toast(`Kunne ikke gemme ${cat}: ${e.message}`); }
   };
 
-  const renderRows = () => {
-    const list = frag.querySelector('#order-list');
-    list.innerHTML = '';
-    order.forEach((cat, idx) => {
-      const row = document.createElement('div');
-      row.className = 'list-item';
-      row.style.cursor = 'default';
-      row.innerHTML = `
-        <span style="font-size:1.2rem;width:26px;text-align:center">${CAT_ICONS[cat] || '📦'}</span>
-        <span style="flex:1;font-weight:500">${esc(cat)}</span>
-        <button class="btn btn-sm btn-outline ord-up"   ${idx === 0 ? 'disabled' : ''} style="padding:4px 10px">▲</button>
-        <button class="btn btn-sm btn-outline ord-down" ${idx === order.length - 1 ? 'disabled' : ''} style="padding:4px 10px">▼</button>`;
+  const renderRows = () => list.replaceChildren(...order.map((cat, idx) => {
+    const li = el(`
+      <li><div class="list-item">
+        ${catIcon(cat, 'sm')}<span class="list-main">${esc(cat)}</span>
+        <button class="icon-btn" type="button" data-dir="-1" ${idx === 0 ? 'disabled' : ''} aria-label="Flyt ${esc(cat)} op">${icon('up')}</button>
+        <button class="icon-btn" type="button" data-dir="1" ${idx === order.length - 1 ? 'disabled' : ''} aria-label="Flyt ${esc(cat)} ned">${icon('down')}</button>
+      </div></li>`);
+    li.querySelectorAll('button').forEach(b => b.addEventListener('click', () => move(idx, Number(b.dataset.dir))));
+    return li;
+  }));
 
-      row.querySelector('.ord-up').addEventListener('click', async () => {
-        [order[idx - 1], order[idx]] = [order[idx], order[idx - 1]];
-        renderRows(); await save();
-      });
-      row.querySelector('.ord-down').addEventListener('click', async () => {
-        [order[idx + 1], order[idx]] = [order[idx], order[idx + 1]];
-        renderRows(); await save();
-      });
-      list.appendChild(row);
-    });
-  };
-
-  frag.innerHTML = `
-    <p style="font-size:0.85rem;color:var(--ink-muted);margin-bottom:12px;line-height:1.5">
-      Flyt kategorierne så de matcher din rute gennem butikken. Rækkefølgen bruges i listen og ved print.
-    </p>
-    <div id="order-list" style="background:var(--bg);border-radius:12px;overflow:hidden;margin-bottom:12px"></div>
-    <div style="height:8px"></div>`;
-
-  openSheet('Butik-rækkefølge', frag, () => renderList(container));
+  openSheet('Butik-rækkefølge', frag);
   renderRows();
 }
 
@@ -479,7 +292,7 @@ function printShoppingList() {
       </div>`;
     }).join('');
     return `<div class="cat">
-      <div class="ch">${CAT_ICONS[cat] || '📦'} ${cat}</div>
+      <div class="ch">${cat}</div>
       ${rowsHtml}
     </div>`;
   };
@@ -507,10 +320,10 @@ h1{font-size:1.4rem;font-weight:700;margin-bottom:2px}
 .nm{flex:1;font-size:.92rem;line-height:1.3}
 .am{font-size:.88rem;color:#444;font-weight:600;text-align:right;flex-shrink:0;white-space:nowrap}
 .done .nm{text-decoration:line-through;opacity:.35}
-.foot{margin-top:20px;font-size:.7rem;color:#aaa;border-top:1px solid #eee;padding-top:8px}
+.foot{margin-top:20px;font-size:.7rem;color:#666;border-top:1px solid #eee;padding-top:8px}
 </style>
 <div class="pr-wrap">
-<h1>🛒 Indkøbsliste</h1>
+<h1>Indkøbsliste</h1>
 <p class="sub">${unchecked} af ${items.length} varer mangler · ${dateStr}</p>
 <div class="cols"><div class="col">${leftHtml}</div><div class="col">${rightHtml}</div></div>
 <p class="foot">Udskrevet ${new Date().toLocaleDateString('da-DK', {weekday:'long',day:'numeric',month:'long',year:'numeric'})}</p>
@@ -519,73 +332,69 @@ h1{font-size:1.4rem;font-weight:700;margin-bottom:2px}
   printHtml(html);
 }
 
-async function openLibrarySheet(container) {
+async function openLibrarySheet() {
   let library = [];
-  try { library = await api.library.list(); } catch { library = []; }
+  try { library = await api.library.list(); } catch (e) { toast(e.message); return; }
 
-  const frag = document.createElement('div');
+  const frag = el(`
+    <div>
+      <div class="form-group">
+        <label class="form-label" for="lib-name">Varenavn</label>
+        <input class="form-input" id="lib-name" placeholder="fx Havregryn" autocomplete="off">
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label" for="lib-unit">Enhed</label>
+          <input class="form-input" id="lib-unit" placeholder="stk, L, kg" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="lib-cat">Kategori</label>
+          <select class="form-select" id="lib-cat">${catOptions(SHOP_CATEGORIES[0])}</select>
+        </div>
+      </div>
+      <button class="btn btn-primary btn-full" type="button" id="lib-add">Tilføj til bibliotek</button>
+      <h3>Gemte varer</h3>
+      <div id="lib-list"></div>
+    </div>`);
 
   const renderLib = () => {
-    const list = frag.querySelector('#lib-list');
-    list.innerHTML = library.length === 0
-      ? '<p style="color:var(--ink-muted);text-align:center;padding:16px">Biblioteket er tomt</p>'
-      : library.map(item => `
-          <div class="list-item" style="gap:10px">
-            <span>${CAT_ICONS[item.shop_category] || '📦'}</span>
-            <div style="flex:1">
-              <div style="font-weight:500">${esc(item.name)}</div>
-              <div style="font-size:0.8rem;color:var(--ink-muted)">${esc(item.shop_category)}${item.unit ? ' · ' + esc(item.unit) : ''}</div>
-            </div>
-            <button class="btn btn-sm btn-danger lib-del" data-id="${item.id}">✕</button>
-          </div>`
-        ).join('');
-
-    list.querySelectorAll('.lib-del').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        await api.library.delete(btn.dataset.id);
-        library = library.filter(i => i.id != btn.dataset.id);
+    const holder = frag.querySelector('#lib-list');
+    if (!library.length) { holder.innerHTML = '<p class="hint">Biblioteket er tomt.</p>'; return; }
+    const list = el('<ul class="list"></ul>');
+    list.append(...library.map(item => {
+      const li = el(`
+        <li><div class="list-item">
+          ${catIcon(item.shop_category, 'sm')}
+          <span class="list-main">${esc(item.name)}${item.unit ? `<span class="list-sub">${esc(item.unit)}</span>` : ''}</span>
+          <button class="icon-btn" type="button" aria-label="Fjern ${esc(item.name)}">${icon('x', 'sm')}</button>
+        </div></li>`);
+      li.querySelector('button').addEventListener('click', async () => {
+        try { await api.library.delete(item.id); } catch (e) { toast(e.message); return; }
+        library = library.filter(i => i.id !== item.id);
         renderLib();
       });
-    });
+      return li;
+    }));
+    holder.replaceChildren(list);
   };
 
-  const catOptions = SHOP_CATEGORIES.map(c =>
-    `<option value="${c}">${CAT_ICONS[c]} ${c}</option>`
-  ).join('');
-
-  frag.innerHTML = `
-    <div style="background:#f4f6f4;border-radius:12px;padding:14px;margin-bottom:12px">
-      <div style="font-weight:600;margin-bottom:10px">Tilføj til bibliotek</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <input class="form-input" id="lib-name" placeholder="Varenavn" style="flex:2;min-width:120px">
-        <input class="form-input" id="lib-unit" placeholder="Enhed" style="flex:1;min-width:70px">
-        <select class="form-select" id="lib-cat" style="flex:2;min-width:120px">${catOptions}</select>
-        <button class="btn btn-primary" id="lib-add">Tilføj</button>
-      </div>
-    </div>
-    <div id="lib-list"></div>
-    <div style="height:12px"></div>
-  `;
-
-  openSheet('Varebiblotek', frag);
+  openSheet('Varebibliotek', frag);
   renderLib();
 
   frag.querySelector('#lib-add').addEventListener('click', async () => {
-    const name = frag.querySelector('#lib-name').value.trim();
-    if (!name) { toast('Navn er påkrævet'); return; }
+    const name = frag.querySelector('#lib-name');
+    const unit = frag.querySelector('#lib-unit');
+    if (!name.value.trim()) return fieldError(name, 'Skriv et varenavn');
     try {
       await api.library.add({
-        name,
-        unit:          frag.querySelector('#lib-unit').value.trim(),
+        name:          name.value.trim(),
+        unit:          unit.value.trim(),
         shop_category: frag.querySelector('#lib-cat').value,
       });
       library = await api.library.list();
-      frag.querySelector('#lib-name').value = '';
-      frag.querySelector('#lib-unit').value = '';
+      toast(`${name.value.trim()} tilføjet til biblioteket`);
+      name.value = unit.value = '';
       renderLib();
-      toast(`${name} tilføjet til bibliotek`);
-    } catch (e) {
-      toast(e.message);
-    }
+    } catch (e) { fieldError(name, e.message); }
   });
 }

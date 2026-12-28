@@ -1,10 +1,14 @@
 import { mealplan, recipes as recipesApi, notes as notesApi, ics as icsApi, ai } from '../api.js';
-import { openSheet, closeSheet, toast, setTopActions, printHtml, esc, recipeIcon } from '../app.js';
+import {
+  el, esc, icon, recipeImage, openSheet, closeSheet, toast, setTopActions, printHtml,
+  loadingHtml, emptyHtml, errorHtml, searchField, stepperHtml, wireStepper, withBusy, fieldError,
+} from '../ui.js';
 
-function autoResizeTextarea(el) {
-  el.style.height = 'auto';
-  el.style.height = el.scrollHeight + 'px';
-}
+const MEAL_LABEL = { breakfast: 'Morgenmad', lunch: 'Frokost', dinner: 'Aftensmad' };
+const EXTRA_MEALS = ['breakfast', 'lunch'];
+
+// Uge starter søndag (JS getDay() = 0)
+const DAY_NAMES = ['Søndag', 'Mandag', 'Tirsdag', 'Onsdag', 'Torsdag', 'Fredag', 'Lørdag'];
 
 // Brug altid lokal tid — toISOString() giver UTC og forskydes en dag i CEST
 function localDateStr(d) {
@@ -14,26 +18,25 @@ function localDateStr(d) {
   return `${y}-${m}-${day}`;
 }
 
-const EXTRA_MEAL_TYPES = [
-  { key: 'breakfast', label: 'Morgenmad' },
-  { key: 'lunch',     label: 'Frokost' },
-];
-const DINNER = { key: 'dinner', label: 'Aftensmad' };
+function parseDate(ds) { return new Date(ds + 'T00:00:00'); }
 
-// Uge starter søndag (JS getDay() = 0)
-const DAY_NAMES = ['Søndag', 'Mandag', 'Tirsdag', 'Onsdag', 'Torsdag', 'Fredag', 'Lørdag'];
-
-function getSunday(offset = 0) {
-  const d = new Date();
-  d.setDate(d.getDate() - d.getDay() + offset * 7); // gå tilbage til søndag
-  d.setHours(0, 0, 0, 0);
-  return d;
+/** De 7 datoer (søndag–lørdag) i ugen med det givne offset */
+function weekDates(offset = 0) {
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - d.getDay() + offset * 7 + i);
+    return localDateStr(d);
+  });
 }
 
-function dateStr(d) { return localDateStr(d); }
+function formatDate(ds) {
+  return parseDate(ds).toLocaleDateString('da-DK', { day: 'numeric', month: 'short' });
+}
 
-function formatDate(d) {
-  return d.toLocaleDateString('da-DK', { day: 'numeric', month: 'short' });
+function dayLabel(ds) {
+  const d = parseDate(ds);
+  return `${DAY_NAMES[d.getDay()]} ${d.toLocaleDateString('da-DK', { day: 'numeric', month: 'numeric' })}`;
 }
 
 function getWeekNumber(d) {
@@ -57,118 +60,319 @@ function saveExpanded(set) {
 }
 
 export async function renderMealplan(container) {
-  container.innerHTML = '<div style="padding:32px;text-align:center;color:var(--ink-muted);font-family:var(--serif);font-style:italic;font-size:1.1rem">Henter madplan…</div>';
+  const week = weekDates(weekOffset);
+  setTopActions([
+    { icon: 'printer', label: 'Print madplan', onClick: () => openMealplanPrintSheet(week[0], week[6]) },
+  ]);
 
-  setTopActions(`
-    <button class="top-action" id="btn-mp-suggest" title="Foreslå aftensmad">✨</button>
-    <button class="top-action" id="btn-mp-print" title="Print madplan">🖨️</button>
-  `);
+  // Ved genindlæsning bliver den gamle uge stående, til den nye er klar (ingen blink/hop)
+  if (!container.childElementCount) container.innerHTML = loadingHtml('Henter madplan…', 7);
 
-  const sunday   = getSunday(weekOffset);
-  const saturday = new Date(sunday);
-  saturday.setDate(sunday.getDate() + 6);
-
-  let entries = [];
+  let entries;
   try {
-    entries = await mealplan.list(dateStr(sunday), dateStr(saturday));
+    entries = await mealplan.list(week[0], week[6]);
   } catch (e) {
-    container.innerHTML = `<div class="card" style="color:#9B2E1A">${esc(e.message)}</div>`;
+    container.innerHTML = errorHtml(e.message);
     return;
   }
 
   const lookup = {};
   for (const e of entries) lookup[`${e.date}|${e.meal_type}`] = e;
 
-  const expandedDays = getExpanded();
-
-  // Auto-udvidelse: hvis en dag allerede har morgenmad/frokost, vis dem
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(sunday);
-    d.setDate(sunday.getDate() + i);
-    const ds = dateStr(d);
-    if (lookup[`${ds}|breakfast`] || lookup[`${ds}|lunch`]) {
-      expandedDays.add(ds);
-    }
-  }
-
-  container.innerHTML = '';
+  const ctx = { week, lookup, expanded: getExpanded(), refresh: () => renderMealplan(container), container };
+  const today = localDateStr(new Date());
 
   // ---- Uge-navigation ----
-  const mondayOfWeek = new Date(sunday); mondayOfWeek.setDate(sunday.getDate() + 1);
-  const weekNo = getWeekNumber(mondayOfWeek);
-  const nav = document.createElement('div');
-  nav.className = 'week-nav';
-  nav.innerHTML = `
-    <button class="week-nav-btn" id="btn-prev">‹</button>
-    <div class="week-label">
-      ${formatDate(sunday)} – ${formatDate(saturday)}
-      <span class="week-num">Uge ${weekNo}</span>
-    </div>
-    <button class="week-nav-btn" id="btn-next">›</button>
-  `;
-  container.appendChild(nav);
+  const nav = el(`
+    <div class="week-nav">
+      <button class="icon-btn" type="button" data-key="prev" aria-label="Forrige uge">${icon('left')}</button>
+      <div class="week-label" aria-live="polite">
+        <h2>Uge ${getWeekNumber(parseDate(week[1]))}</h2>
+        <p>${formatDate(week[0])} – ${formatDate(week[6])}</p>
+      </div>
+      ${weekOffset !== 0 ? '<button class="btn btn-secondary week-today" type="button" data-key="today">I dag</button>' : ''}
+      <button class="icon-btn" type="button" data-key="next" aria-label="Næste uge">${icon('right')}</button>
+    </div>`);
+  const go = offset => { weekOffset = offset; ctx.refresh(); };
+  nav.querySelector('[data-key="prev"]').addEventListener('click', () => go(weekOffset - 1));
+  nav.querySelector('[data-key="next"]').addEventListener('click', () => go(weekOffset + 1));
+  nav.querySelector('[data-key="today"]')?.addEventListener('click', () => go(0));
 
-  const today = dateStr(new Date());
+  const content = [nav];
 
-  // ---- Render dag-kort ----
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(sunday);
-    d.setDate(sunday.getDate() + i);
-    const ds = dateStr(d);
-    const isToday = ds === today;
-    const isExpanded = expandedDays.has(ds);
-
-    const card = buildDayCard(ds, i, d, isToday, isExpanded, lookup, expandedDays, container);
-    card.style.animationDelay = `${i * 40}ms`;
-    container.appendChild(card);
+  // ---- Forslag til de kommende dage uden aftensmad ----
+  const emptyDates = week.filter(ds => ds >= today && !lookup[`${ds}|dinner`]);
+  if (emptyDates.length) {
+    const suggest = el(`
+      <button class="btn btn-secondary week-suggest" type="button" data-key="suggest">
+        ${icon('sparkles')}Foreslå aftensmad til ${emptyDates.length} ${emptyDates.length === 1 ? 'dag' : 'dage'}
+      </button>`);
+    suggest.addEventListener('click', () => openSuggestSheet(emptyDates, ctx));
+    content.push(suggest);
   }
 
-  const spacer = document.createElement('div');
-  spacer.style.height = '28px';
-  container.appendChild(spacer);
+  const days = el('<div class="days"></div>');
+  days.append(...week.map(ds => buildDay(ds, ds === today, ctx)));
+  content.push(days);
 
-  nav.querySelector('#btn-prev').addEventListener('click', () => { weekOffset--; renderMealplan(container); });
-  nav.querySelector('#btn-next').addEventListener('click', () => { weekOffset++; renderMealplan(container); });
-
-  document.getElementById('btn-mp-print')?.addEventListener('click', () => {
-    openMealplanPrintSheet(sunday, saturday);
-  });
-
-  document.getElementById('btn-mp-suggest')?.addEventListener('click', () => {
-    openSuggestSheet(sunday, lookup, container);
-  });
+  // Bevar tastaturfokus hen over genindlæsningen
+  const focusKey = container.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  container.replaceChildren(...content);
+  if (focusKey) container.querySelector(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
+  days.querySelectorAll('.day-note').forEach(autoResize);
 }
 
-// ── AI-forslag til aftensmad for ugens tomme slots ────────────────
-async function openSuggestSheet(sunday, lookup, container) {
-  // Find dage i ugen uden aftensmad
-  const emptyDates = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(sunday);
-    d.setDate(sunday.getDate() + i);
-    const ds = dateStr(d);
-    if (!lookup[`${ds}|dinner`]) emptyDates.push(ds);
-  }
+function autoResize(textarea) {
+  textarea.style.height = 'auto';
+  textarea.style.height = textarea.scrollHeight + 'px';
+}
 
-  if (emptyDates.length === 0) {
-    toast('Alle aftensmad-slots i ugen er allerede udfyldt');
+function buildDay(ds, isToday, ctx) {
+  const d = parseDate(ds);
+  const name = DAY_NAMES[d.getDay()];
+  const hasExtra = EXTRA_MEALS.some(m => ctx.lookup[`${ds}|${m}`]);
+  let open = hasExtra || ctx.expanded.has(ds);
+
+  const day = el(`
+    <section class="day${isToday ? ' day--today' : ''}" aria-label="${esc(dayLabel(ds))}${isToday ? ', i dag' : ''}">
+      <div class="day-date" aria-hidden="true">
+        <span class="day-weekday">${name.slice(0, 3)}</span>
+        <span class="day-num">${d.getDate()}</span>
+        ${isToday ? '<span class="day-tag">I dag</span>' : ''}
+      </div>
+      <div>
+        <div class="day-events"></div>
+        <div id="extra-${ds}" ${open ? '' : 'hidden'}></div>
+        <div class="day-foot">
+          <textarea class="day-note" rows="1" placeholder="Note til dagen" aria-label="Note til ${name.toLowerCase()}"></textarea>
+          <button class="icon-btn day-extra-btn" type="button" aria-expanded="${open}" aria-controls="extra-${ds}"
+            aria-label="Morgenmad og frokost, ${name.toLowerCase()}" title="Morgenmad og frokost">${icon('coffee')}</button>
+        </div>
+      </div>
+    </section>`);
+
+  const extra = day.querySelector(`#extra-${ds}`);
+  extra.append(...EXTRA_MEALS.map(m => buildMeal(ds, m, ctx)));
+  extra.after(buildMeal(ds, 'dinner', ctx));
+
+  day.querySelector('.day-extra-btn').addEventListener('click', e => {
+    open = !open;
+    extra.hidden = !open;
+    e.currentTarget.setAttribute('aria-expanded', open);
+    if (open) ctx.expanded.add(ds); else ctx.expanded.delete(ds);
+    saveExpanded(ctx.expanded);
+  });
+
+  // Note og kalender hentes uden at blokere visningen
+  const note = day.querySelector('.day-note');
+  let timer, touched = false;
+  notesApi.get(ds).then(r => {
+    if (touched) return;
+    note.value = r.note || '';
+    autoResize(note);
+  }).catch(() => {});
+
+  icsApi.events(ds).then(r => {
+    day.querySelector('.day-events').innerHTML = (r.events || []).map(e =>
+      `<span class="day-event">${esc(e.time ? e.time + ' ' : '')}${esc(e.summary)}</span>`).join('');
+  }).catch(() => {});
+
+  // Auto-gem: kort efter sidste tastetryk, og straks når feltet forlades
+  const save = () => {
+    clearTimeout(timer);
+    notesApi.save(ds, note.value).catch(() => toast('Noten kunne ikke gemmes'));
+  };
+  note.addEventListener('input', () => {
+    touched = true;
+    autoResize(note);
+    clearTimeout(timer);
+    timer = setTimeout(save, 800);
+  });
+  note.addEventListener('change', save);
+
+  return day;
+}
+
+function buildMeal(ds, meal, ctx) {
+  const entry = ctx.lookup[`${ds}|${meal}`];
+  const label = MEAL_LABEL[meal];
+  const btn = el(entry ? `
+    <button class="meal" type="button">
+      ${recipeImage(entry.image)}
+      <span class="meal-text">
+        <span class="meal-type">${label}</span>
+        <span class="meal-name">${esc(entry.recipe_name)}</span>
+      </span>
+      <span class="meal-servings">${icon('users', 'sm')}${esc(entry.servings)}<span class="sr-only"> personer</span></span>
+    </button>` : `
+    <button class="meal meal--empty" type="button">
+      <span class="meal-add">${icon('plus')}</span>
+      <span class="meal-text"><span class="meal-name">Vælg ${label.toLowerCase()}</span></span>
+    </button>`);
+  btn.dataset.date = ds;
+  btn.dataset.meal = meal;
+  btn.dataset.key  = `${ds}-${meal}`;
+
+  if (entry) enableSlotDrag(btn, entry, ctx.container);
+  btn.addEventListener('click', () => {
+    if (btn.dataset.dragged) { delete btn.dataset.dragged; return; }
+    openMealSheet(ds, meal, entry, ctx);
+  });
+  return btn;
+}
+
+// ── Måltid: den valgte ret (portioner, flyt, fjern) + vælg ret ────
+async function openMealSheet(ds, meal, entry, ctx) {
+  const [allRecipes, stats] = await Promise.all([
+    recipesApi.list().catch(e => { toast(e.message); return null; }),
+    recipesApi.stats().catch(() => []),
+  ]);
+  if (!allRecipes) return;
+
+  const frag = el('<div></div>');
+  const now  = el('<div></div>'); // den valgte ret; skjules mens der søges
+  frag.appendChild(now);
+  if (entry) now.appendChild(currentMeal(ds, meal, entry, ctx));
+
+  if (allRecipes.length === 0) {
+    frag.insertAdjacentHTML('beforeend', emptyHtml('book', 'Ingen opskrifter endnu', 'Gå til Opskrifter og tilføj din første.'));
+    openSheet(`${MEAL_LABEL[meal]}, ${dayLabel(ds).toLowerCase()}`, frag);
     return;
   }
 
-  const frag = document.createElement('div');
-  frag.innerHTML = `
-    <p style="font-size:0.88rem;color:var(--ink-muted);margin-bottom:14px;line-height:1.5">
-      Claude foreslår aftensmad til ugens ${emptyDates.length} tomme dag${emptyDates.length === 1 ? '' : 'e'}
-      ud fra jeres opskrifter og hvad I har fået for nylig.
-    </p>
-    <div id="sug-body">
-      <div class="ai-loading" style="padding:12px 0">
-        <span class="ai-spinner"></span>
-        <span>Claude tænker over ugen…</span>
-      </div>
-    </div>`;
+  const choose = async r => {
+    try {
+      await mealplan.set(ds, meal, r.id, r.servings);
+    } catch (e) { toast('Kunne ikke gemme: ' + e.message); return; }
+    closeSheet();
+    ctx.refresh();
+  };
 
-  openSheet('✨ Forslag til aftensmad', frag);
+  if (entry) now.insertAdjacentHTML('beforeend', '<h3>Skift til en anden ret</h3>');
+
+  const searchWrap = el('<div class="sheet-search"></div>');
+  const search = searchField('picker-search', 'Søg opskrift');
+  searchWrap.appendChild(search);
+  frag.appendChild(searchWrap);
+
+  // Mest brugte retter som hurtigvalg
+  const byId = Object.fromEntries(allRecipes.map(r => [r.id, r]));
+  const top = stats.filter(s => byId[s.recipe_id]).sort((a, b) => b.times - a.times).slice(0, 5);
+  const chips = el('<div class="chips chips--wrap" role="group" aria-label="Mest brugte retter"></div>');
+  chips.append(...top.map(s => {
+    const r = byId[s.recipe_id];
+    const chip = el(`<button class="chip" type="button" title="Brugt ${s.times} gange">${recipeImage(r.image)}${esc(r.name)}</button>`);
+    chip.addEventListener('click', () => choose(r));
+    return chip;
+  }));
+  if (top.length) frag.appendChild(chips);
+
+  const list = el('<ul class="list"></ul>');
+  const none = el('<p class="hint" hidden>Ingen opskrifter matcher søgningen.</p>');
+  frag.append(list, none);
+
+  const renderList = (filter = '') => {
+    const q = filter.trim().toLowerCase();
+    const found = allRecipes.filter(r => r.name.toLowerCase().includes(q));
+    now.hidden = chips.hidden = !!q; // resultaterne skal stå over tastaturet
+    list.hidden  = !found.length;
+    none.hidden  = !!found.length;
+    list.replaceChildren(...found.map(r => {
+      const li = el(`
+        <li><button class="list-item" type="button">
+          ${recipeImage(r.image)}
+          <span class="list-main">${esc(r.name)}
+            <span class="list-sub">${esc([r.category, `${r.servings} pers.`].filter(Boolean).join(' · '))}</span>
+          </span>
+          ${r.id === entry?.recipe_id ? `<span class="is-done">${icon('check')}<span class="sr-only">Valgt</span></span>` : ''}
+        </button></li>`);
+      li.firstElementChild.addEventListener('click', () => choose(r));
+      return li;
+    }));
+  };
+  renderList();
+  const input = search.querySelector('input');
+  input.addEventListener('input', () => renderList(input.value));
+  input.addEventListener('focus', () => searchWrap.scrollIntoView({ block: 'start' }));
+
+  openSheet(`${MEAL_LABEL[meal]}, ${dayLabel(ds).toLowerCase()}`, frag, null, { tall: true });
+}
+
+function currentMeal(ds, meal, entry, ctx) {
+  const options = ['dinner', 'lunch', 'breakfast'].map(m => `
+    <optgroup label="${MEAL_LABEL[m]}">${ctx.week
+      .filter(d => d !== ds || m !== meal)
+      .map(d => {
+        const other = ctx.lookup[`${d}|${m}`];
+        return `<option value="${d}|${m}">${esc(dayLabel(d))}${other ? esc(` (byt med ${other.recipe_name})`) : ''}</option>`;
+      }).join('')}
+    </optgroup>`).join('');
+
+  const box = el(`
+    <div class="current-meal">
+      <div class="current-meal-head">${recipeImage(entry.image)}<span>${esc(entry.recipe_name)}</span></div>
+      <div class="control-row"><span>Portioner</span>${stepperHtml(entry.servings)}</div>
+      <div class="control-row">
+        <label for="move-to">Flyt til</label>
+        <select class="form-select" id="move-to"><option value="">Vælg dag</option>${options}</select>
+      </div>
+      <button class="btn btn-danger" type="button">${icon('trash')}Fjern fra madplanen</button>
+    </div>`);
+
+  // Gem ét kald ad gangen; hurtige tryk samles, så det sidste tal altid vinder
+  let wanted = entry.servings, saved = entry.servings, saving = false;
+  const saveServings = async () => {
+    if (saving) return;
+    saving = true;
+    try {
+      while (saved !== wanted) {
+        const n = wanted;
+        await mealplan.set(ds, meal, entry.recipe_id, n);
+        saved = n;
+      }
+      ctx.refresh();
+    } catch {
+      wanted = saved;
+      box.querySelector('output').textContent = saved;
+      toast('Kunne ikke opdatere portioner');
+    }
+    saving = false;
+  };
+  wireStepper(box, entry.servings, n => { wanted = n; saveServings(); });
+
+  box.querySelector('select').addEventListener('change', async e => {
+    if (!e.target.value) return;
+    const [toDate, toMeal] = e.target.value.split('|');
+    try {
+      const res = await mealplan.move(ds, meal, toDate, toMeal);
+      closeSheet();
+      toast(res.swapped ? 'Retterne har byttet plads' : 'Retten er flyttet');
+      ctx.refresh();
+    } catch (err) { toast('Kunne ikke flytte: ' + err.message); }
+  });
+
+  box.querySelector('.btn-danger').addEventListener('click', async () => {
+    try {
+      await mealplan.remove(entry.id);
+      closeSheet();
+      toast('Retten er fjernet');
+      ctx.refresh();
+    } catch (err) { toast('Kunne ikke fjerne: ' + err.message); }
+  });
+  return box;
+}
+
+// ── AI-forslag til aftensmad for ugens tomme dage ─────────────────
+async function openSuggestSheet(emptyDates, ctx) {
+  const frag = el(`
+    <div>
+      <p class="hint">Claude foreslår retter ud fra jeres opskrifter og hvad I har fået for nylig.</p>
+      <div id="sug-body" style="margin-top:16px">
+        <div class="notice" role="status"><span class="spinner"></span><span>Claude tænker over ugen…</span></div>
+      </div>
+    </div>`);
+  openSheet('Forslag til aftensmad', frag);
+  const body = frag.querySelector('#sug-body');
 
   let suggestions, recipeById;
   try {
@@ -179,262 +383,70 @@ async function openSuggestSheet(sunday, lookup, container) {
       .filter(s => recipeById[s.recipe_id])
       .map(s => ({ ...s, servings: recipeById[s.recipe_id].servings || 4 }));
   } catch (e) {
-    frag.querySelector('#sug-body').innerHTML =
-      `<div class="ai-error" style="padding:8px 0">⚠️ ${esc(e.message)}</div>`;
+    body.innerHTML = errorHtml(e.message);
     return;
   }
-
-  const body = frag.querySelector('#sug-body');
-  const DAY  = ['Søndag','Mandag','Tirsdag','Onsdag','Torsdag','Fredag','Lørdag'];
-
-  const dayLabel = (ds) => {
-    const d = new Date(ds + 'T00:00:00');
-    return `${DAY[d.getDay()]} ${d.toLocaleDateString('da-DK', { day:'numeric', month:'numeric' })}`;
-  };
 
   // Flyt et forslag til en ny dag — bytter plads hvis dagen er optaget
   const moveTo = (s, newDate) => {
     const occupant = suggestions.find(x => x !== s && x.date === newDate);
     if (occupant) occupant.date = s.date;
     s.date = newDate;
-    suggestions.sort((a, b) => a.date.localeCompare(b.date));
   };
 
-  const renderSuggestions = () => {
-    body.innerHTML = '';
+  const render = () => {
+    suggestions.sort((a, b) => a.date.localeCompare(b.date));
 
     if (suggestions.length === 0) {
-      body.innerHTML = `
-        <p style="text-align:center;color:var(--ink-muted);font-style:italic;padding:18px 0 14px">
-          Ingen forslag tilbage — ugen forbliver tom.
-        </p>`;
-      const closeBtn = document.createElement('button');
-      closeBtn.className = 'btn btn-full';
-      closeBtn.textContent = 'Luk';
-      closeBtn.addEventListener('click', () => closeSheet());
-      body.appendChild(closeBtn);
-      const sp = document.createElement('div');
-      sp.style.height = '12px';
-      body.appendChild(sp);
+      body.innerHTML = `<div class="stack"><p>Ingen forslag tilbage. Ugen forbliver, som den er.</p>
+        <button class="btn btn-secondary btn-full" type="button">Luk</button></div>`;
+      body.querySelector('button').addEventListener('click', () => closeSheet());
       return;
     }
 
-    const wrap = document.createElement('div');
-    wrap.style.cssText = 'background:var(--bg);border-radius:12px;overflow:hidden;margin-bottom:14px';
-
-    for (const s of suggestions) {
-      const r   = recipeById[s.recipe_id];
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--border)';
-      row.innerHTML = `
-        <span style="font-size:1.4rem;width:30px;display:inline-flex;justify-content:center;align-items:center">${recipeIcon(r.image, 30)}</span>
-        <div style="flex:1;min-width:0">
-          <select class="sug-day" title="Flyt til anden dag"
-                  style="font-size:0.72rem;font-weight:700;color:var(--ink-muted);text-transform:uppercase;letter-spacing:.04em;background:none;border:none;padding:0;margin:0 0 1px -2px;cursor:pointer;font-family:inherit;max-width:100%">
-            ${emptyDates.map(ds =>
-              `<option value="${ds}"${ds === s.date ? ' selected' : ''}>${esc(dayLabel(ds))}</option>`
-            ).join('')}
-          </select>
-          <div style="font-family:var(--serif);font-weight:600;font-size:0.97rem">${esc(r.name)}</div>
-          ${s.reason ? `<div style="font-size:0.78rem;color:var(--ink-muted);font-style:italic">${esc(s.reason)}</div>` : ''}
-        </div>
-        <div class="servings-stepper" title="Antal portioner">
-          <button class="step-btn sug-minus" aria-label="Færre portioner">−</button>
-          <span class="step-count">${s.servings}</span>
-          <button class="step-btn sug-plus" aria-label="Flere portioner">+</button>
-        </div>
-        <button class="sug-remove" style="background:none;border:none;color:var(--ink-muted);font-size:1.05rem;cursor:pointer;padding:4px" title="Lad dagen stå tom">✕</button>`;
-
-      row.querySelector('.sug-day').addEventListener('change', (e) => {
-        moveTo(s, e.target.value);
-        renderSuggestions();
-      });
-
-      const countEl = row.querySelector('.step-count');
-      row.querySelector('.sug-minus').addEventListener('click', () => {
-        if (s.servings > 1) { s.servings--; countEl.textContent = s.servings; }
-      });
-      row.querySelector('.sug-plus').addEventListener('click', () => {
-        s.servings++; countEl.textContent = s.servings;
-      });
-
-      row.querySelector('.sug-remove').addEventListener('click', () => {
+    const rows = suggestions.map(s => {
+      const r = recipeById[s.recipe_id];
+      const row = el(`
+        <div class="suggestion">
+          <div class="suggestion-head">
+            ${recipeImage(r.image)}
+            <div class="list-main">${esc(r.name)}${s.reason ? `<span class="list-sub">${esc(s.reason)}</span>` : ''}</div>
+          </div>
+          <div class="suggestion-controls">
+            <select class="form-select" aria-label="Dag for ${esc(r.name)}">
+              ${emptyDates.map(ds => `<option value="${ds}"${ds === s.date ? ' selected' : ''}>${esc(dayLabel(ds))}</option>`).join('')}
+            </select>
+            ${stepperHtml(s.servings)}
+            <button class="icon-btn" type="button" data-remove aria-label="Fravælg ${esc(r.name)}">${icon('x')}</button>
+          </div>
+        </div>`);
+      row.querySelector('select').addEventListener('change', e => { moveTo(s, e.target.value); render(); });
+      wireStepper(row, s.servings, n => { s.servings = n; });
+      row.querySelector('[data-remove]').addEventListener('click', () => {
         suggestions = suggestions.filter(x => x !== s);
-        renderSuggestions();
+        render();
       });
-      wrap.appendChild(row);
-    }
-    if (wrap.lastChild) wrap.lastChild.style.borderBottom = 'none';
-    body.appendChild(wrap);
+      return row;
+    });
 
-    const applyBtn = document.createElement('button');
-    applyBtn.className = 'btn btn-primary btn-full';
-    applyBtn.textContent = `Sæt ${suggestions.length} ret${suggestions.length === 1 ? '' : 'ter'} på madplanen`;
-    applyBtn.addEventListener('click', async () => {
-      applyBtn.disabled = true;
-      applyBtn.textContent = 'Gemmer…';
+    const apply = el(`<button class="btn btn-primary btn-full" type="button">
+      Sæt ${suggestions.length} ${suggestions.length === 1 ? 'ret' : 'retter'} på madplanen</button>`);
+    apply.addEventListener('click', () => withBusy(apply, 'Gemmer…', async () => {
       try {
-        for (const s of suggestions) {
-          await mealplan.set(s.date, 'dinner', s.recipe_id, s.servings);
-        }
+        for (const s of suggestions) await mealplan.set(s.date, 'dinner', s.recipe_id, s.servings);
         closeSheet();
-        toast('Madplanen er opdateret — indkøbslisten følger med');
-        renderMealplan(container);
-      } catch (e) {
-        toast('Fejl: ' + e.message);
-        applyBtn.disabled = false;
-      }
-    });
-    body.appendChild(applyBtn);
-
-    const spacer = document.createElement('div');
-    spacer.style.height = '12px';
-    body.appendChild(spacer);
+        toast('Madplan og indkøbsliste er opdateret');
+      } catch (e) { toast('Fejl: ' + e.message); }
+      ctx.refresh();
+    }));
+    body.replaceChildren(...rows, apply);
   };
-
-  suggestions.sort((a, b) => a.date.localeCompare(b.date));
-  renderSuggestions();
-}
-
-function buildDayCard(ds, dayIndex, dateObj, isToday, isExpanded, lookup, expandedDays, container) {
-  const card = document.createElement('div');
-  card.className = 'day-card';
-
-  // ---- Dag-header med + knap ----
-  const header = document.createElement('div');
-  header.className = `day-header${isToday ? ' is-today' : ''}`;
-  header.innerHTML = `
-    <span class="day-name">${DAY_NAMES[dayIndex]}</span>
-    <span class="date-chip">${isToday ? 'I dag · ' : ''}${formatDate(dateObj)}</span>
-    <button class="day-expand-btn${isExpanded ? ' open' : ''}" title="Morgenmad & frokost">+</button>
-  `;
-  card.appendChild(header);
-
-  // ---- Morgenmad + frokost (kollapsible) ----
-  const extraWrap = document.createElement('div');
-  extraWrap.className = `extra-meals-wrap${isExpanded ? ' open' : ''}`;
-
-  for (const mt of EXTRA_MEAL_TYPES) {
-    extraWrap.appendChild(buildMealSlot(ds, mt, lookup[`${ds}|${mt.key}`], expandedDays, container));
-  }
-  card.appendChild(extraWrap);
-
-  // ---- Aftensmad (altid synlig) ----
-  card.appendChild(buildMealSlot(ds, DINNER, lookup[`${ds}|${DINNER.key}`], expandedDays, container));
-
-  // ---- Notelinje + ICS events ----
-  const noteWrap = document.createElement('div');
-  noteWrap.className = 'day-note-wrap';
-  noteWrap.innerHTML = `
-    <div class="day-note-row">
-      <div class="day-cal-events" id="cal-${ds}"></div>
-      <textarea class="day-note-input" id="note-${ds}" placeholder="Note til dagen…" rows="1"></textarea>
-    </div>`;
-  card.appendChild(noteWrap);
-
-  // Hent note og kalender-events asynkront (ikke-blokerende)
-  const noteEl = noteWrap.querySelector(`#note-${ds}`);
-  const calEl  = noteWrap.querySelector(`#cal-${ds}`);
-
-  notesApi.get(ds).then(r => {
-    noteEl.value = r.note || '';
-    autoResizeTextarea(noteEl);
-  }).catch(() => {});
-
-  icsApi.events(ds).then(r => {
-    if (r.events?.length) {
-      calEl.innerHTML = r.events.map(e =>
-        `<span class="day-cal-event">${esc(e.time ? e.time + ' ' : '')}${esc(e.summary)}</span>`
-      ).join('');
-    }
-  }).catch(() => {});
-
-  // Auto-gem note ved ændring (debounced)
-  let noteTimeout;
-  noteEl.addEventListener('input', () => {
-    autoResizeTextarea(noteEl);
-    clearTimeout(noteTimeout);
-    noteTimeout = setTimeout(() => {
-      notesApi.save(ds, noteEl.value).catch(() => {});
-    }, 800);
-  });
-
-  // ---- Toggle via + knap i headeren ----
-  header.querySelector('.day-expand-btn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const opening = !extraWrap.classList.contains('open');
-    extraWrap.classList.toggle('open', opening);
-    e.currentTarget.classList.toggle('open', opening);
-    if (opening) expandedDays.add(ds);
-    else         expandedDays.delete(ds);
-    saveExpanded(expandedDays);
-  });
-  return card;
-}
-
-function buildMealSlot(ds, mt, entry, expandedDays, container) {
-  const slot = document.createElement('div');
-  slot.className = 'meal-slot';
-  slot.dataset.date = ds;
-  slot.dataset.meal = mt.key;
-  slot.innerHTML = `
-    <span class="meal-type-label">${mt.label}</span>
-    <span class="meal-recipe ${entry ? '' : 'empty'}">${entry ? esc(entry.recipe_name) : 'Tilføj ret…'}</span>
-    ${entry ? `
-      <div class="servings-stepper" title="Antal portioner">
-        <button class="step-btn step-minus" aria-label="Færre portioner">−</button>
-        <span class="step-count">${entry.servings}</span>
-        <button class="step-btn step-plus" aria-label="Flere portioner">+</button>
-      </div>
-      <button class="meal-remove" data-id="${entry.id}" title="Fjern ret">✕</button>
-    ` : ''}
-  `;
-
-  if (entry) {
-    const stepper  = slot.querySelector('.servings-stepper');
-    const countEl  = stepper.querySelector('.step-count');
-    let servings   = entry.servings || 4;
-
-    // Stop propagation så klik på stepper ikke åbner opskriftsvælger
-    stepper.addEventListener('click', e => e.stopPropagation());
-
-    const applyServings = async (newVal) => {
-      countEl.textContent = `${newVal} pers.`;
-      try {
-        await mealplan.set(ds, mt.key, entry.recipe_id, newVal);
-      } catch {
-        toast('Kunne ikke opdatere portioner');
-        countEl.textContent = `${servings} pers.`;
-        return;
-      }
-      servings = newVal;
-    };
-
-    stepper.querySelector('.step-minus').addEventListener('click', () => {
-      if (servings > 1) applyServings(servings - 1);
-    });
-    stepper.querySelector('.step-plus').addEventListener('click', () => {
-      applyServings(servings + 1);
-    });
-
-    enableSlotDrag(slot, entry, container);
-  }
-
-  slot.addEventListener('click', async (e) => {
-    if (slot.dataset.dragged) { delete slot.dataset.dragged; return; }
-    if (e.target.classList.contains('meal-remove')) {
-      await mealplan.remove(e.target.dataset.id);
-      renderMealplan(container);
-      return;
-    }
-    openRecipePicker(ds, mt.key, entry?.id, () => renderMealplan(container));
-  });
-
-  return slot;
+  render();
 }
 
 // ── Drag & drop af retter mellem dage/måltider ───────────────────
 // Touch: hold fingeren ~0,35 s på retten, træk. Mus: træk direkte.
+// Samme handling findes uden træk: tryk på retten → "Flyt til".
 // Flytning ændrer ikke indkøbslistens mængder — kun hvilken dag varen står under.
 function enableSlotDrag(slot, entry, container) {
   const LONG_PRESS_MS = 350;
@@ -449,9 +461,9 @@ function enableSlotDrag(slot, entry, container) {
   const startDrag = (x, y) => {
     dragging = true;
     navigator.vibrate?.(15);
-    slot.classList.add('meal-slot--dragging');
+    slot.classList.add('meal--dragging');
     ghost = document.createElement('div');
-    ghost.className = 'meal-drag-ghost';
+    ghost.className = 'meal-ghost';
     ghost.textContent = entry.recipe_name;
     document.body.appendChild(ghost);
     moveGhost(x, y);
@@ -463,13 +475,13 @@ function enableSlotDrag(slot, entry, container) {
     lastY = y;
     ghost.style.transform = `translate(${x}px, ${y}px) translate(-50%, -120%)`;
     ghost.style.visibility = 'hidden';
-    const el = document.elementFromPoint(x, y)?.closest('.meal-slot[data-date]');
+    const el = document.elementFromPoint(x, y)?.closest('.meal[data-date]');
     ghost.style.visibility = '';
     const next = el && el !== slot ? el : null;
     if (next !== target) {
-      target?.classList.remove('meal-slot--drop');
+      target?.classList.remove('meal--drop');
       target = next;
-      target?.classList.add('meal-slot--drop');
+      target?.classList.add('meal--drop');
     }
   };
 
@@ -491,8 +503,8 @@ function enableSlotDrag(slot, entry, container) {
     document.removeEventListener('pointermove', onMove);
     document.removeEventListener('pointerup', onUp);
     document.removeEventListener('pointercancel', onCancel);
-    slot.classList.remove('meal-slot--dragging');
-    target?.classList.remove('meal-slot--drop');
+    slot.classList.remove('meal--dragging');
+    target?.classList.remove('meal--drop');
     ghost?.remove();
     ghost = null;
     pointerId = null;
@@ -525,9 +537,7 @@ function enableSlotDrag(slot, entry, container) {
     } catch (err) {
       toast('Kunne ikke flytte: ' + err.message);
     }
-    const scrollPos = scroller.scrollTop;
-    await renderMealplan(container);
-    scroller.scrollTop = scrollPos;
+    renderMealplan(container);
   };
 
   const onCancel = (e) => {
@@ -538,7 +548,6 @@ function enableSlotDrag(slot, entry, container) {
 
   slot.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || pointerId !== null) return;
-    if (e.target.closest('.servings-stepper, .meal-remove')) return;
     pointerId = e.pointerId;
     startX = e.clientX; startY = e.clientY;
     if (e.pointerType !== 'mouse') {
@@ -553,144 +562,36 @@ function enableSlotDrag(slot, entry, container) {
   slot.addEventListener('contextmenu', (e) => { if (pressTimer || dragging) e.preventDefault(); });
 }
 
-async function openRecipePicker(date, mealType, currentId, onDone) {
-  let allRecipes = [];
-  try { allRecipes = await recipesApi.list(); } catch { allRecipes = []; }
-
-  const frag = document.createElement('div');
-
-  if (allRecipes.length === 0) {
-    frag.innerHTML = `
-      <div style="text-align:center;padding:28px 20px;color:var(--ink-muted)">
-        <div style="font-size:2.5rem;margin-bottom:12px">📖</div>
-        <div style="font-family:var(--serif);font-size:1.05rem;font-weight:600;margin-bottom:6px">Ingen opskrifter endnu</div>
-        <div style="font-size:0.85rem">Gå til Opskrifter og tilføj din første</div>
-      </div>`;
-  } else {
-    const searchWrap = document.createElement('div');
-    searchWrap.className = 'sheet-search';
-    searchWrap.innerHTML = `
-      <div class="search-bar" style="margin:0 0 10px">
-        <span class="search-icon">🔍</span>
-        <input type="text" placeholder="Søg opskrift…" id="picker-search">
-      </div>`;
-    frag.appendChild(searchWrap);
-
-    // Mest brugte retter som hurtigvalg-chips
-    let stats = [];
-    try { stats = await recipesApi.stats(); } catch { /* chips udelades */ }
-    const byId = Object.fromEntries(allRecipes.map(r => [r.id, r]));
-    const top  = stats
-      .filter(s => byId[s.recipe_id])
-      .sort((a, b) => b.times - a.times)
-      .slice(0, 5);
-
-    if (top.length > 0) {
-      const chips = document.createElement('div');
-      chips.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px';
-      for (const s of top) {
-        const r = byId[s.recipe_id];
-        const chip = document.createElement('button');
-        chip.style.cssText = 'display:inline-flex;align-items:center;gap:5px;background:var(--bg);border:1px solid var(--border);border-radius:16px;padding:5px 11px;font-size:0.82rem;cursor:pointer;color:var(--ink)';
-        chip.innerHTML = `${recipeIcon(r.image, 20)} <span style="max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.name)}</span>`;
-        chip.title = `Brugt ${s.times} gange`;
-        chip.addEventListener('click', async () => {
-          await mealplan.set(date, mealType, r.id, r.servings);
-          closeSheet();
-          onDone();
-        });
-        chips.appendChild(chip);
-      }
-      frag.appendChild(chips);
-    }
-
-    const list = document.createElement('div');
-    list.style.paddingBottom = '8px';
-    const chipsEl = top.length > 0 ? frag.lastElementChild : null;
-
-    const renderList = (filter = '') => {
-      list.innerHTML = '';
-      if (chipsEl) chipsEl.style.display = filter ? 'none' : 'flex';
-      const filtered = allRecipes.filter(r =>
-        r.name.toLowerCase().includes(filter.toLowerCase())
-      );
-      for (const r of filtered) {
-        const row = document.createElement('div');
-        row.className = 'list-item';
-        row.innerHTML = `
-          <span style="font-size:1.5rem;width:32px;display:inline-flex;justify-content:center;align-items:center">${recipeIcon(r.image, 32)}</span>
-          <div style="flex:1">
-            <div style="font-family:var(--serif);font-size:1rem;font-weight:600">${esc(r.name)}</div>
-            <div style="font-size:0.75rem;color:var(--ink-muted)">${esc(r.category || '')}${r.category ? ' · ' : ''}${esc(r.servings)} pers.</div>
-          </div>
-          ${r.id == currentId ? '<span style="color:var(--sage);font-size:1.1rem">✓</span>' : ''}
-        `;
-        row.addEventListener('click', async () => {
-          await mealplan.set(date, mealType, r.id, r.servings);
-          closeSheet();
-          onDone();
-        });
-        list.appendChild(row);
-      }
-      if (filtered.length === 0) {
-        list.innerHTML = '<p style="text-align:center;color:var(--ink-muted);padding:16px;font-style:italic">Ingen resultater</p>';
-      }
-    };
-
-    renderList();
-    frag.appendChild(list);
-    searchWrap.querySelector('#picker-search').addEventListener('input', e => renderList(e.target.value));
-  }
-
-  const labels = { breakfast: 'Morgenmad', lunch: 'Frokost', dinner: 'Aftensmad' };
-  openSheet(`Vælg ${labels[mealType]}`, frag);
-  if (allRecipes.length > 0) {
-    document.querySelector('#modal-root .overlay').classList.add('overlay--top');
-    document.querySelector('#modal-root .sheet').classList.add('sheet--top');
-  }
-}
-
 // ── Print madplan ────────────────────────────────────────────────
-function openMealplanPrintSheet(monday, sunday) {
-  const frag = document.createElement('div');
-  frag.innerHTML = `
-    <p style="font-size:0.88rem;color:var(--ink-muted);margin-bottom:18px;line-height:1.5">
-      Vælg periode og tryk print. Siden åbner i et nyt vindue.
-    </p>
-    <div style="display:flex;gap:10px;margin-bottom:18px">
-      <div class="form-group" style="flex:1">
-        <label class="form-label">Fra</label>
-        <input class="form-input" id="pr-from" type="date" value="${dateStr(monday)}">
+function openMealplanPrintSheet(first, last) {
+  const frag = el(`
+    <div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label" for="pr-from">Fra</label>
+          <input class="form-input" id="pr-from" type="date" value="${first}">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="pr-to">Til</label>
+          <input class="form-input" id="pr-to" type="date" value="${last}">
+        </div>
       </div>
-      <div class="form-group" style="flex:1">
-        <label class="form-label">Til</label>
-        <input class="form-input" id="pr-to" type="date" value="${dateStr(sunday)}">
-      </div>
-    </div>
-    <button class="btn btn-primary btn-full" id="btn-do-print">🖨️ Åbn og print</button>
-    <div style="height:12px"></div>
-  `;
-
+      <button class="btn btn-primary btn-full" type="button">${icon('printer')}Åbn printvisning</button>
+    </div>`);
   openSheet('Print madplan', frag);
 
-  frag.querySelector('#btn-do-print').addEventListener('click', async () => {
-    const from = frag.querySelector('#pr-from').value;
-    const to   = frag.querySelector('#pr-to').value;
-    if (!from || !to || from > to) { toast('Vælg gyldige datoer'); return; }
+  const btn = frag.querySelector('.btn');
+  btn.addEventListener('click', () => {
+    const from = frag.querySelector('#pr-from');
+    const to   = frag.querySelector('#pr-to');
+    if (!from.value) return fieldError(from, 'Vælg en dato');
+    if (!to.value || from.value > to.value) return fieldError(to, 'Skal være efter startdatoen');
 
-    const btn = frag.querySelector('#btn-do-print');
-    btn.disabled = true;
-    btn.textContent = 'Henter…';
-
-    try {
-      const entries = await mealplan.list(from, to);
-      await execMealplanPrint(from, to, entries);
-      closeSheet();
-    } catch (e) {
-      toast('Fejl: ' + e.message);
-      btn.disabled = false;
-      btn.innerHTML = '🖨️ Åbn og print';
-    }
+    withBusy(btn, 'Henter…', async () => {
+      try {
+        await execMealplanPrint(from.value, to.value, await mealplan.list(from.value, to.value));
+      } catch (e) { toast('Fejl: ' + e.message); }
+    });
   });
 }
 
@@ -719,13 +620,11 @@ async function execMealplanPrint(from, to, entries) {
     icsByDate[ds]   = icsResults[i]?.events  || [];
   });
 
-  const DAY_FULL   = ['Søndag','Mandag','Tirsdag','Onsdag','Torsdag','Fredag','Lørdag'];
-  const MEAL_LABEL = { breakfast:'Morgenmad', lunch:'Frokost', dinner:'Aftensmad' };
   const MEAL_ORDER = ['breakfast','lunch','dinner'];
 
   const daysHtml = days.map(ds => {
     const d       = new Date(ds + 'T00:00:00');
-    const dayName = DAY_FULL[d.getDay()];
+    const dayName = DAY_NAMES[d.getDay()];
     const dateLbl = d.toLocaleDateString('da-DK', { day:'numeric', month:'long' });
     const dayData = lookup[ds] || {};
 
@@ -774,25 +673,25 @@ h1{font-size:1.5rem;font-weight:700;margin-bottom:2px}
 .sub{font-size:.9rem;color:#777;margin-bottom:24px}
 .day{margin-bottom:14px;border:1px solid #ddd;border-radius:8px;overflow:hidden}
 .dh{background:#f4f4f4;padding:8px 14px;font-weight:700;font-size:.82rem;text-transform:uppercase;letter-spacing:.05em;display:flex;align-items:center;gap:8px}
-.dl{font-weight:400;color:#888;text-transform:none;letter-spacing:0;font-size:.88rem}
+.dl{font-weight:400;color:#666;text-transform:none;letter-spacing:0;font-size:.88rem}
 .meal-row{display:flex;align-items:center;padding:9px 14px;border-top:1px solid #f0f0f0;gap:12px}
-.mt{font-size:.68rem;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:.05em;width:80px;flex-shrink:0}
+.mt{font-size:.68rem;font-weight:700;color:#666;text-transform:uppercase;letter-spacing:.05em;width:80px;flex-shrink:0}
 .mn{flex:1;font-size:.93rem}
-.ms{font-size:.8rem;color:#999;flex-shrink:0}
-.empty{padding:9px 14px;color:#bbb;font-size:.85rem;font-style:italic;border-top:1px solid #f0f0f0}
+.ms{font-size:.8rem;color:#666;flex-shrink:0}
+.empty{padding:9px 14px;color:#666;font-size:.85rem;font-style:italic;border-top:1px solid #f0f0f0}
 .day-extra{padding:7px 14px;border-top:1px solid #f0f0f0;background:#fafafa}
 .cal-row{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px}
-.cal-chip{font-size:.74rem;background:#FDF3DC;color:#555;border-radius:4px;padding:2px 7px;font-weight:500}
+.cal-chip{font-size:.74rem;background:#FDEFC3;color:#7A3E06;border-radius:4px;padding:2px 7px;font-weight:500}
 .note-row{font-size:.82rem;color:#555;font-style:italic;line-height:1.4}
-.foot{margin-top:20px;font-size:.72rem;color:#bbb}
+.foot{margin-top:20px;font-size:.72rem;color:#666}
 </style>
 <div class="pr-wrap">
-<h1>📅 Madplan</h1>
+<h1>Madplan</h1>
 <p class="sub">${fromLbl} – ${toLbl}</p>
 ${daysHtml}
 <p class="foot">Udskrevet ${new Date().toLocaleDateString('da-DK')}</p>
 </div>`;
 
-  printHtml(html);
+  await printHtml(html);
 }
 

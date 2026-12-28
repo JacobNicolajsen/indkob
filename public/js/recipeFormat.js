@@ -1,4 +1,4 @@
-import { esc } from './app.js';
+import { esc, icon } from './ui.js';
 
 /**
  * Opskriftsformat for fremgangsmåden (kolonnen recipes.description).
@@ -44,8 +44,8 @@ export function formatInline(raw) {
     out += esc(text.slice(last, m.index));
     const g = m.groups;
     if (g.bold)      out += `<strong class="rx-ing">${esc(g.bold)}</strong>`;
-    else if (g.temp) out += `<span class="rx-chip rx-temp">🌡 ${esc(g.temp)}</span>`;
-    else if (g.time) out += `<span class="rx-chip rx-time">⏱ ${esc(g.time)}</span>`;
+    else if (g.temp) out += `<span class="rx-chip rx-temp">${icon('thermo', 'sm')}${esc(g.temp)}</span>`;
+    else if (g.time) out += `<span class="rx-chip rx-time">${icon('clock', 'sm')}${esc(g.time)}</span>`;
     else             out += `<span class="rx-qty">${esc(g.qty)}</span>`;
     last = m.index + m[0].length;
   }
@@ -93,9 +93,9 @@ export function renderRecipeText(src) {
           </ol>`
         : `<ul class="rx-bullets">${items.map(s => `<li>${formatInline(s.text)}</li>`).join('')}</ul>`;
     } else if (b.type === 'heading') {
-      html += `<div class="rx-heading">${formatInline(b.text)}</div>`;
+      html += `<h4 class="rx-heading">${formatInline(b.text)}</h4>`;
     } else if (b.type === 'tip') {
-      html += `<div class="rx-tip"><span class="rx-tip-label">💡 Tip</span> ${formatInline(b.text)}</div>`;
+      html += `<div class="rx-tip">${icon('bulb')}<div><strong>Tip</strong> ${formatInline(b.text)}</div></div>`;
     } else {
       html += `<p class="rx-para">${formatInline(b.text)}</p>`;
     }

@@ -5,9 +5,8 @@
   "start_url": "/indkob/",
   "scope": "/indkob/",
   "display": "standalone",
-  "background_color": "#F7F3EE",
-  "theme_color": "#1E1410",
-  "orientation": "portrait",
+  "background_color": "#F1F6F3",
+  "theme_color": "#064E3B",
   "icons": [
     {
       "src": "icons/icon.svg",

@@ -1,85 +1,48 @@
-import { setTopActions, navigate, esc } from '../app.js';
+import { navigate } from '../app.js';
+import { el, esc, icon, toast, withBusy } from '../ui.js';
 import { settings as settingsApi, ics as icsApi } from '../api.js';
 
 export async function renderMore(container) {
-  setTopActions('');
-
-  // Hent evt. gemt ICS-URL
   let icsUrl = '';
-  try {
-    const s = await settingsApi.getAll();
-    icsUrl = s.ics_url || '';
-  } catch { /* ignorer */ }
+  try { icsUrl = (await settingsApi.getAll()).ics_url || ''; } catch { /* feltet vises tomt */ }
 
-  container.innerHTML = `
-    <div class="section-header">Katalog & Data</div>
-    <div style="background:var(--surface);border-radius:14px;margin:0 16px;overflow:hidden;box-shadow:0 2px 10px var(--shadow-warm)">
-      <div class="list-item" id="go-catalog">
-        <span style="font-size:1.4rem;width:28px;text-align:center">📦</span>
-        <div style="flex:1">
-          <div style="font-weight:600">Varekatalog</div>
-          <div style="font-size:0.78rem;color:var(--ink-muted)">Administrer produkter og enheder</div>
+  container.replaceChildren(el(`
+    <div>
+      <h2 class="section-title">Data</h2>
+      <div class="list">
+        <button class="list-item" type="button" id="go-catalog">
+          ${icon('other')}
+          <span class="list-main">Varekatalog<span class="list-sub">Administrer produkter og enheder</span></span>
+          ${icon('right')}
+        </button>
+      </div>
+
+      <h2 class="section-title">Kalender i madplanen</h2>
+      <div class="panel">
+        <div class="form-group">
+          <label class="form-label" for="ics-url">ICS-link</label>
+          <input class="form-input" id="ics-url" type="url" inputmode="url" autocomplete="off"
+            placeholder="https://…/kalender.ics" value="${esc(icsUrl)}" aria-describedby="ics-help">
+          <p class="rx-help" id="ics-help">Et delt link fra fx iOS Kalender. Aftaler vises under hver dag.</p>
         </div>
-        <span style="color:var(--ink-muted);font-size:1.1rem">›</span>
+        <button class="btn btn-primary btn-full" type="button" id="btn-ics-save">Gem link</button>
       </div>
-    </div>
 
-    <div class="section-header">Kalenderabonnement</div>
-    <div style="background:var(--surface);border-radius:14px;margin:0 16px;overflow:hidden;box-shadow:0 2px 10px var(--shadow-warm);padding:14px 16px">
-      <div style="font-size:0.85rem;color:var(--ink-muted);margin-bottom:10px;line-height:1.5">
-        ICS-link fra iOS Kalender viser begivenheder under hver dag i madplanen.
-      </div>
-      <div style="display:flex;gap:8px">
-        <input class="form-input" id="ics-url-input" type="url"
-          placeholder="https://…/kalender.ics" value="${esc(icsUrl)}"
-          style="flex:1;font-size:0.85rem">
-        <button class="btn btn-primary" id="btn-ics-save">Gem</button>
-      </div>
-    </div>
+      <h2 class="section-title">Om appen</h2>
+      <ul class="list">
+        <li class="list-item">${icon('cart')}<span class="list-main">Indkøbsassistent<span class="list-sub">Version 2.0.0</span></span></li>
+        <li class="list-item">${icon('phone')}<span class="list-main">Installer på iPhone<span class="list-sub">Safari, Del, Føj til hjemmeskærm</span></span></li>
+      </ul>
+    </div>`));
 
-    <div class="section-header">Om appen</div>
-    <div style="background:var(--surface);border-radius:14px;margin:0 16px;overflow:hidden;box-shadow:0 2px 10px var(--shadow-warm)">
-      <div class="list-item" style="cursor:default">
-        <span style="font-size:1.3rem">🥘</span>
-        <div>
-          <div style="font-family:var(--serif);font-size:1.05rem;font-weight:600">Indkøbsassistent</div>
-          <div style="font-size:0.78rem;color:var(--ink-muted)">Version 1.3.0</div>
-        </div>
-      </div>
-      <div class="list-item" style="cursor:default">
-        <span style="font-size:1.3rem">📲</span>
-        <div>
-          <div style="font-weight:600">Installer på iPhone</div>
-          <div style="font-size:0.78rem;color:var(--ink-muted)">Safari → Del → Føj til hjemmeskærm</div>
-        </div>
-      </div>
-    </div>
+  container.querySelector('#go-catalog').addEventListener('click', () => navigate('catalog'));
 
-    <div class="section-header">Varekategorier</div>
-    <div style="background:var(--surface);border-radius:14px;margin:0 16px 32px;overflow:hidden;box-shadow:0 2px 10px var(--shadow-warm)">
-      ${[['🥕','Frugt & Grønt'],['🥩','Kød & Fisk'],['🥛','Mejeri & Æg'],['🍞','Brød & Bageri'],
-         ['🥫','Kolonial'],['❄️','Frost'],['🍺','Drikkevarer'],['🧴','Husholdning'],['📦','Andet']]
-        .map(([icon, name]) => `
-          <div class="list-item" style="cursor:default">
-            <span style="font-size:1.3rem;width:28px;text-align:center">${icon}</span>
-            <span style="font-size:0.95rem">${name}</span>
-          </div>`).join('')}
-    </div>`;
-
-  container.querySelector('#go-catalog').addEventListener('click', () => {
-    navigate('catalog', { backTo: 'more' });
-  });
-
-  container.querySelector('#btn-ics-save').addEventListener('click', async () => {
-    const url = container.querySelector('#ics-url-input').value.trim();
+  const save = container.querySelector('#btn-ics-save');
+  save.addEventListener('click', () => withBusy(save, 'Gemmer…', async () => {
     try {
-      await settingsApi.set('ics_url', url);
+      await settingsApi.set('ics_url', container.querySelector('#ics-url').value.trim());
       await icsApi.refresh();
-      const btn = container.querySelector('#btn-ics-save');
-      btn.textContent = '✓';
-      setTimeout(() => { btn.textContent = 'Gem'; }, 2000);
-    } catch (e) {
-      alert('Fejl: ' + e.message);
-    }
-  });
+      toast('Kalenderlinket er gemt');
+    } catch (e) { toast('Fejl: ' + e.message); }
+  }));
 }
