@@ -10,13 +10,21 @@ npm install
 npm start
 ```
 
+## Test
+
+```
+npm test
+```
+
+Testene kører mod en midlertidig database og en falsk AI-server — aldrig mod dine egne data.
+
 ## Miljøvariabler (`.env`)
 
 | Variabel            | Beskrivelse                                                        |
 |---------------------|--------------------------------------------------------------------|
 | `PORT`              | Port (standard 3000)                                               |
 | `DB_DIR`            | Mappe til SQLite-databasen (standard `./data`)                     |
-| `ANTHROPIC_API_KEY` | Nøgle til AI-opskriftsimport                                       |
+| `ANTHROPIC_API_KEY` | Nøgle til AI-import og -forslag                                     |
 | `APP_PASSWORD`      | Sættes den, kræver API'et adgangskode (appen spørger første gang) |
 
 `APP_PASSWORD` bør altid sættes på en offentligt tilgængelig server — uden den

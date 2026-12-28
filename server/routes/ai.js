@@ -2,9 +2,12 @@ const express   = require('express');
 const router    = express.Router();
 const db        = require('../db');
 const Anthropic = require('@anthropic-ai/sdk');
-const { assertPublicHttpUrl } = require('../urlGuard');
+const { safeFetch }  = require('../urlGuard');
+const { asyncRoute } = require('../asyncRoute');
+const { findProduct } = require('../text');
+const { tx } = require('../shoppingHelper');
 
-const MODEL = 'claude-haiku-4-5-20251001';
+const MODEL = 'claude-haiku-5-5';
 
 const VALID_UNITS = ['stk','g','kg','ml','dl','L','tsk','spsk','fed','bundt','dåse','pose','pakke','portion','knsp','sk'];
 const VALID_SHOP  = ['Frugt & Grønt','Kød & Fisk','Mejeri & Æg','Brød & Bageri','Kolonial','Frost','Drikkevarer','Husholdning','Andet'];
@@ -23,9 +26,29 @@ function getClient(res) {
   });
 }
 
-/** Fjerner evt. markdown-hegn og parser JSON fra Claudes svar */
+/** Sender én besked til Claude og returnerer svaret som parsed JSON */
+async function askJson(client, system, content) {
+  const msg = await client.messages.create({
+    model:         MODEL,
+    max_tokens:    16000, // inkl. modellens egen betænkning
+    output_config: { effort: 'low' }, // enkel udtrækning — hurtigt og billigt
+    system,
+    messages: [{ role: 'user', content }],
+  });
+  if (msg.stop_reason === 'refusal')    throw new Error('Claude afviste indholdet');
+  if (msg.stop_reason === 'max_tokens') throw new Error('Svaret blev for langt');
+  return parseJsonReply(msg);
+}
+
+const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const asText   = v => (typeof v === 'string' ? v.trim() : '');
+const asAmount = v => (Number.isFinite(v) && v > 0 ? v : null);
+/** Kun objekterne i en liste — modellen kan i sjældne tilfælde levere andet */
+const asObjects = v => (Array.isArray(v) ? v.filter(isObject) : []);
+
+/** Finder teksten i svaret, fjerner evt. markdown-hegn og parser JSON */
 function parseJsonReply(msg) {
-  const raw     = msg.content[0].text.trim();
+  const raw     = msg.content.filter(b => b.type === 'text').map(b => b.text).join('').trim();
   const jsonStr = raw.replace(/^```json?\s*/i, '').replace(/\s*```$/, '').trim();
   return JSON.parse(jsonStr);
 }
@@ -66,73 +89,47 @@ Opskriftsformat for "description" (linjer adskilt af \\n):
  * Returnerer { status, body } klar til res.status(...).json(...).
  */
 function saveParsedRecipe(parsed, sourceUrl) {
-  const name = parsed.name?.trim();
+  const name = isObject(parsed) ? asText(parsed.name) : '';
   if (!name) return { status: 422, body: { error: 'Ingen opskrift fundet' } };
 
   const servings = Math.max(1, Math.min(50, parseInt(parsed.servings) || 4));
   const category = VALID_CAT.includes(parsed.category)  ? parsed.category  : 'Andet';
-  const image    = parsed.image?.trim()                  || '🍽️';
-  const desc     = parsed.description?.trim()            || '';
+  const image    = asText(parsed.image)                   || '🍽️';
+  const desc     = asText(parsed.description)             || '';
 
-  // Find eller opret produkter
-  const ingredientRows = [];
-  const newProducts    = [];
-
-  for (const ing of (parsed.ingredients || [])) {
-    const ingName = ing.name?.trim();
-    if (!ingName) continue;
-
-    const unit    = VALID_UNITS.includes(ing.unit)    ? ing.unit    : 'stk';
-    const shopCat = VALID_SHOP.includes(ing.shop_category) ? ing.shop_category : 'Andet';
-    const amount  = typeof ing.amount === 'number' && !isNaN(ing.amount) ? ing.amount : null;
-
-    let product = db.prepare(
-      'SELECT id FROM products WHERE LOWER(name) = LOWER(?)'
-    ).get(ingName);
-
-    if (!product) {
-      const info = db.prepare(
-        'INSERT OR IGNORE INTO products (name, default_unit, shop_category) VALUES (?, ?, ?)'
-      ).run(ingName, unit, shopCat);
-
-      if (info.changes > 0) {
-        product = { id: info.lastInsertRowid };
-        newProducts.push(ingName);
-      } else {
-        product = db.prepare('SELECT id FROM products WHERE LOWER(name) = LOWER(?)').get(ingName);
-      }
-    }
-
-    if (product) ingredientRows.push({ product_id: product.id, amount, unit });
-  }
+  const ingredients = asObjects(parsed.ingredients).filter(ing => asText(ing.name));
+  const newProducts = [];
 
   try {
-    db.exec('BEGIN');
-    let recipeId;
-    try {
-      const result = db.prepare(
+    const recipeId = tx(db, () => {
+      const id = db.prepare(
         'INSERT INTO recipes (name, description, servings, category, image, source_url) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(name, desc, servings, category, image, sourceUrl || '');
+      ).run(name, desc, servings, category, image, sourceUrl || '').lastInsertRowid;
 
-      recipeId = result.lastInsertRowid;
+      for (const ing of ingredients) {
+        const ingName = asText(ing.name);
+        const unit    = VALID_UNITS.includes(ing.unit) ? ing.unit : 'stk';
 
-      const insertIng = db.prepare(
-        'INSERT INTO recipe_ingredients (recipe_id, product_id, amount, unit) VALUES (?, ?, ?, ?)'
-      );
-      for (const ing of ingredientRows) {
-        insertIng.run(recipeId, ing.product_id, ing.amount, ing.unit);
+        let productId = findProduct(db, ingName)?.id;
+        if (!productId) {
+          const shopCat = VALID_SHOP.includes(ing.shop_category) ? ing.shop_category : 'Andet';
+          productId = db.prepare(
+            'INSERT INTO products (name, default_unit, shop_category) VALUES (?, ?, ?)'
+          ).run(ingName, unit, shopCat).lastInsertRowid;
+          newProducts.push(ingName);
+        }
+        db.prepare(
+          'INSERT INTO recipe_ingredients (recipe_id, product_id, amount, unit) VALUES (?, ?, ?, ?)'
+        ).run(id, productId, asAmount(ing.amount), unit);
       }
-      db.exec('COMMIT');
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
+      return id;
+    });
 
     return { status: 200, body: {
       ok:                true,
       recipe_id:         recipeId,
       name,
-      ingredients_count: ingredientRows.length,
+      ingredients_count: ingredients.length,
       new_products:      newProducts,
     } };
   } catch (e) {
@@ -141,7 +138,7 @@ function saveParsedRecipe(parsed, sourceUrl) {
 }
 
 // GET /api/ai/models — vis tilgængelige modeller
-router.get('/models', async (req, res) => {
+router.get('/models', asyncRoute(async (req, res) => {
   const client = getClient(res);
   if (!client) return;
   try {
@@ -150,10 +147,10 @@ router.get('/models', async (req, res) => {
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
-});
+}));
 
 // POST /api/ai/import-recipe  { url }
-router.post('/import-recipe', async (req, res) => {
+router.post('/import-recipe', asyncRoute(async (req, res) => {
   const { url } = req.body;
   if (!url) return res.status(400).json({ error: 'url er påkrævet' });
 
@@ -161,15 +158,9 @@ router.post('/import-recipe', async (req, res) => {
   if (!client) return;
 
   // ── 1. Hent siden ────────────────────────────────────────────────
-  try {
-    await assertPublicHttpUrl(url);
-  } catch (e) {
-    return res.status(422).json({ error: e.message });
-  }
-
   let html;
   try {
-    const r = await fetch(url, {
+    const r = await safeFetch(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
         'Accept': 'text/html,application/xhtml+xml',
@@ -194,26 +185,19 @@ router.post('/import-recipe', async (req, res) => {
   // ── 2. Claude parser opskriften ──────────────────────────────────
   let parsed;
   try {
-    const msg = await client.messages.create({
-      model:      MODEL,
-      max_tokens: 4096,
-      system: `Du er en præcis opskrifts-ekstraktor. Du returnerer KUN valid JSON — ingen markdown, ingen forklaring, ingen kommentarer.`,
-      messages: [{
-        role: 'user',
-        content: `Udtræk opskriften fra denne tekst og returner præcis denne JSON-struktur:\n\n${RECIPE_JSON_SPEC}\n\nTekst fra siden:\n${cleaned}`
-      }],
-    });
-    parsed = parseJsonReply(msg);
+    parsed = await askJson(client,
+      `Du er en præcis opskrifts-ekstraktor. Du returnerer KUN valid JSON — ingen markdown, ingen forklaring, ingen kommentarer.`,
+      `Udtræk opskriften fra denne tekst og returner præcis denne JSON-struktur:\n\n${RECIPE_JSON_SPEC}\n\nTekst fra siden:\n${cleaned}`);
   } catch (e) {
     return res.status(500).json({ error: 'Kunne ikke analysere opskriften: ' + e.message });
   }
 
   const { status, body } = saveParsedRecipe(parsed, url);
   res.status(status).json(body);
-});
+}));
 
 // POST /api/ai/import-recipe-photo  { image_base64, media_type }
-router.post('/import-recipe-photo', async (req, res) => {
+router.post('/import-recipe-photo', asyncRoute(async (req, res) => {
   const { image_base64, media_type } = req.body;
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(media_type)) {
     return res.status(400).json({ error: 'Ugyldigt billedformat' });
@@ -227,30 +211,23 @@ router.post('/import-recipe-photo', async (req, res) => {
 
   let parsed;
   try {
-    const msg = await client.messages.create({
-      model:      MODEL,
-      max_tokens: 4096,
-      system: `Du er en præcis opskrifts-ekstraktor. Du returnerer KUN valid JSON — ingen markdown, ingen forklaring, ingen kommentarer.`,
-      messages: [{
-        role: 'user',
-        content: [
+    parsed = await askJson(client,
+      `Du er en præcis opskrifts-ekstraktor. Du returnerer KUN valid JSON — ingen markdown, ingen forklaring, ingen kommentarer.`,
+      [
           { type: 'image', source: { type: 'base64', media_type, data: image_base64 } },
           { type: 'text', text: `Udtræk opskriften fra billedet (fx en kogebogsside eller håndskrevet opskrift) og returner præcis denne JSON-struktur:\n\n${RECIPE_JSON_SPEC}` },
-        ],
-      }],
-    });
-    parsed = parseJsonReply(msg);
+        ]);
   } catch (e) {
     return res.status(500).json({ error: 'Kunne ikke analysere billedet: ' + e.message });
   }
 
   const { status, body } = saveParsedRecipe(parsed, '');
   res.status(status).json(body);
-});
+}));
 
 // POST /api/ai/suggest-week  { dates: ["YYYY-MM-DD", ...] }
 // Foreslår aftensmad til de angivne datoer ud fra kataloget og historikken.
-router.post('/suggest-week', async (req, res) => {
+router.post('/suggest-week', asyncRoute(async (req, res) => {
   const { dates } = req.body;
   if (!Array.isArray(dates) || dates.length === 0 || dates.length > 7 ||
       !dates.every(d => /^\d{4}-\d{2}-\d{2}$/.test(d))) {
@@ -294,23 +271,16 @@ router.post('/suggest-week', async (req, res) => {
 
   let parsed;
   try {
-    const msg = await client.messages.create({
-      model:      MODEL,
-      max_tokens: 1500,
-      system: `Du er en madplans-assistent for en dansk familie. Du returnerer KUN valid JSON — ingen markdown, ingen forklaring.`,
-      messages: [{
-        role: 'user',
-        content: `Vælg en aftensmadsret til hver af disse datoer:\n${dateLines}\n\nOpskriftskatalog (id | navn | kategori | historik):\n${recipeLines}\n\nRegler:\n- Variation: ikke samme kategori to dage i træk, og ikke samme ret to gange\n- Undgå retter brugt inden for de sidste 7 dage, hvis muligt\n- Favoritter (ofte brugt) må gerne indgå, men bland med variation\n- Tidskrævende retter passer bedst fredag/lørdag/søndag\n- Tag hensyn til dagnoter (fx "travl dag" = nem/hurtig ret)\n- Retter som "Rester", "Take away" o.l. må kun bruges hvis intet andet passer\n\nReturner præcis: [{"date": "YYYY-MM-DD", "recipe_id": 1, "reason": "kort begrundelse på dansk (maks 8 ord)"}]`
-      }],
-    });
-    parsed = parseJsonReply(msg);
+    parsed = await askJson(client,
+      `Du er en madplans-assistent for en dansk familie. Du returnerer KUN valid JSON — ingen markdown, ingen forklaring.`,
+      `Vælg en aftensmadsret til hver af disse datoer:\n${dateLines}\n\nOpskriftskatalog (id | navn | kategori | historik):\n${recipeLines}\n\nRegler:\n- Variation: ikke samme kategori to dage i træk, og ikke samme ret to gange\n- Undgå retter brugt inden for de sidste 7 dage, hvis muligt\n- Favoritter (ofte brugt) må gerne indgå, men bland med variation\n- Tidskrævende retter passer bedst fredag/lørdag/søndag\n- Tag hensyn til dagnoter (fx "travl dag" = nem/hurtig ret)\n- Retter som "Rester", "Take away" o.l. må kun bruges hvis intet andet passer\n\nReturner præcis: [{"date": "YYYY-MM-DD", "recipe_id": 1, "reason": "kort begrundelse på dansk (maks 8 ord)"}]`);
   } catch (e) {
     return res.status(500).json({ error: 'Kunne ikke lave forslag: ' + e.message });
   }
 
   const validIds = new Set(recipes.map(r => r.id));
   const seen     = new Set();
-  const suggestions = (Array.isArray(parsed) ? parsed : [])
+  const suggestions = asObjects(parsed)
     .filter(s => dates.includes(s.date) && validIds.has(s.recipe_id) && !seen.has(s.date) && seen.add(s.date))
     .map(s => ({ date: s.date, recipe_id: s.recipe_id, reason: String(s.reason || '').slice(0, 120) }));
 
@@ -318,11 +288,11 @@ router.post('/suggest-week', async (req, res) => {
     return res.status(500).json({ error: 'Fik ingen brugbare forslag — prøv igen' });
   }
   res.json({ suggestions });
-});
+}));
 
 // POST /api/ai/parse-items  { text }
 // Oversætter fritekst ("2 L mælk og rugbrød") til indkøbsvarer.
-router.post('/parse-items', async (req, res) => {
+router.post('/parse-items', asyncRoute(async (req, res) => {
   const text = String(req.body.text || '').trim().slice(0, 1000);
   if (!text) return res.status(400).json({ error: 'text er påkrævet' });
 
@@ -331,26 +301,19 @@ router.post('/parse-items', async (req, res) => {
 
   let parsed;
   try {
-    const msg = await client.messages.create({
-      model:      MODEL,
-      max_tokens: 1500,
-      system: `Du omdanner fritekst til indkøbsvarer. Du returnerer KUN valid JSON — ingen markdown, ingen forklaring.`,
-      messages: [{
-        role: 'user',
-        content: `Opdel denne tekst i enkelte indkøbsvarer:\n"${text}"\n\nReturner præcis: [{"name": "varenavn på dansk, kort som på butikshylde", "amount": 2, "unit": "én af: ${VALID_UNITS.join(', ')} — eller tom streng", "shop_category": "én af: ${VALID_SHOP.join(', ')}"}]\n\nRegler:\n- amount er et tal eller null hvis ikke angivet\n- Gæt en fornuftig shop_category for hver vare`
-      }],
-    });
-    parsed = parseJsonReply(msg);
+    parsed = await askJson(client,
+      `Du omdanner fritekst til indkøbsvarer. Du returnerer KUN valid JSON — ingen markdown, ingen forklaring.`,
+      `Opdel denne tekst i enkelte indkøbsvarer:\n"${text}"\n\nReturner præcis: [{"name": "varenavn på dansk, kort som på butikshylde", "amount": 2, "unit": "én af: ${VALID_UNITS.join(', ')} — eller tom streng", "shop_category": "én af: ${VALID_SHOP.join(', ')}"}]\n\nRegler:\n- amount er et tal eller null hvis ikke angivet\n- Gæt en fornuftig shop_category for hver vare`);
   } catch (e) {
     return res.status(500).json({ error: 'Kunne ikke forstå teksten: ' + e.message });
   }
 
-  const items = (Array.isArray(parsed) ? parsed : [])
-    .filter(i => i.name?.trim())
+  const items = asObjects(parsed)
+    .filter(i => asText(i.name))
     .slice(0, 30)
     .map(i => ({
-      name:          String(i.name).trim().slice(0, 100),
-      amount:        typeof i.amount === 'number' && !isNaN(i.amount) ? i.amount : null,
+      name:          asText(i.name).slice(0, 100),
+      amount:        asAmount(i.amount),
       unit:          VALID_UNITS.includes(i.unit) ? i.unit : '',
       shop_category: VALID_SHOP.includes(i.shop_category) ? i.shop_category : 'Andet',
     }));
@@ -359,6 +322,6 @@ router.post('/parse-items', async (req, res) => {
     return res.status(422).json({ error: 'Fandt ingen varer i teksten' });
   }
   res.json({ items });
-});
+}));
 
 module.exports = router;

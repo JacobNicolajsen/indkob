@@ -19,6 +19,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 // Adgangskode på API'et — aktiveres ved at sætte APP_PASSWORD i .env
 const APP_PASSWORD = process.env.APP_PASSWORD || '';
+if (!APP_PASSWORD) console.warn('ADVARSEL: APP_PASSWORD er ikke sat — alle kan bruge API\'et og dit AI-forbrug');
 app.use('/api', (req, res, next) => {
   if (!APP_PASSWORD) return next();
   const given = Buffer.from(String(req.get('X-App-Key') || ''));
@@ -37,9 +38,20 @@ app.use('/api/settings',     require('./server/routes/settings'));
 app.use('/api/ics',          require('./server/routes/ics'));
 app.use('/api/staples',      require('./server/routes/staples'));
 
-app.get('*', (req, res) =>
-  res.sendFile(path.join(__dirname, 'public', 'index.html'))
-);
+// Ukendte API-kald og manglende filer skal give 404 — ikke forsiden forklædt som fx et ikon
+app.use('/api', (req, res) => res.status(404).json({ error: 'Findes ikke' }));
+app.get('*', (req, res) => {
+  if (path.extname(req.path)) return res.status(404).type('text').send('Filen findes ikke');
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// Uventede fejl: log dem og svar pænt, så appen kan vise en besked
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) console.error(`${req.method} ${req.path}:`, err);
+  res.status(status).json({ error: status === 500 ? 'Der opstod en fejl på serveren' : err.message });
+});
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Indkøbsassistent kører på port ${PORT}`));

@@ -4,7 +4,8 @@ const db      = require('../db');
 const fs      = require('fs');
 const path    = require('path');
 const crypto  = require('crypto');
-const { recalculateShoppingList } = require('../shoppingHelper');
+const { fold } = require('../text');
+const { tx, mealNeeds, changeMeal, NO_NEEDS } = require('../shoppingHelper');
 
 const uploadDir = path.join(__dirname, '../../public/uploads');
 
@@ -14,18 +15,22 @@ router.get('/', (req, res) => {
   let query  = 'SELECT * FROM recipes WHERE 1=1';
   const params = [];
 
-  if (search) {
-    query += ' AND (name LIKE ? OR description LIKE ?)';
-    params.push(`%${search}%`, `%${search}%`);
-  }
   if (category) {
     query += ' AND category = ?';
     params.push(category);
   }
   query += ' ORDER BY name COLLATE NOCASE';
 
-  res.json(db.prepare(query).all(...params));
+  const q = fold(search);
+  res.json(db.prepare(query).all(...params)
+    .filter(r => !q || fold(r.name).includes(q) || fold(r.description).includes(q)));
 });
+
+/** Måltider på madplanen med retten — med deres nuværende varebehov */
+function plannedMeals(recipeId) {
+  return db.prepare('SELECT * FROM meal_plan WHERE recipe_id = ?').all(recipeId)
+    .map(meal => ({ ...meal, needs: mealNeeds(db, recipeId, meal.servings) }));
+}
 
 // GET /api/recipes/categories/list  — skal stå FØR /:id
 router.get('/categories/list', (req, res) => {
@@ -112,15 +117,17 @@ router.post('/', (req, res) => {
 // PUT /api/recipes/:id
 router.put('/:id', (req, res) => {
   const { name, description, servings, category, image, ingredients } = req.body;
+  if (!name?.trim()) return res.status(400).json({ error: 'Navn er påkrævet' });
   if (!db.prepare('SELECT id FROM recipes WHERE id = ?').get(req.params.id)) {
     return res.status(404).json({ error: 'Opskrift ikke fundet' });
   }
 
-  db.exec('BEGIN');
-  try {
+  tx(db, () => {
+    const meals = plannedMeals(req.params.id);
+
     db.prepare(
       'UPDATE recipes SET name=?, description=?, servings=?, category=?, image=? WHERE id=?'
-    ).run(name?.trim() || '', description ?? '', servings ?? 4, category ?? '', image ?? '', req.params.id);
+    ).run(name.trim(), description ?? '', servings ?? 4, category ?? '', image ?? '', req.params.id);
 
     if (Array.isArray(ingredients)) {
       db.prepare('DELETE FROM recipe_ingredients WHERE recipe_id = ?').run(req.params.id);
@@ -133,27 +140,20 @@ router.put('/:id', (req, res) => {
       }
     }
 
-    db.exec('COMMIT');
-
-    // Opskriften kan indgå i madplanen — genberegn indkøbslisten
-    try { recalculateShoppingList(db); }
-    catch (e) { console.warn('Shopping recalc:', e.message); }
-
-    res.json({ ok: true });
-  } catch (e) {
-    db.exec('ROLLBACK');
-    res.status(500).json({ error: e.message });
-  }
+    // Kun det der er ændret i opskriften, ændres på indkøbslisten
+    for (const meal of meals) {
+      changeMeal(db, meal, meal.needs, mealNeeds(db, meal.recipe_id, meal.servings), name.trim());
+    }
+  });
+  res.json({ ok: true });
 });
 
 // DELETE /api/recipes/:id
 router.delete('/:id', (req, res) => {
-  db.prepare('DELETE FROM recipes WHERE id = ?').run(req.params.id);
-
-  // Sletning kaskaderer til madplanen — genberegn indkøbslisten
-  try { recalculateShoppingList(db); }
-  catch (e) { console.warn('Shopping recalc:', e.message); }
-
+  tx(db, () => {
+    for (const meal of plannedMeals(req.params.id)) changeMeal(db, meal, meal.needs, NO_NEEDS);
+    db.prepare('DELETE FROM recipes WHERE id = ?').run(req.params.id); // kaskaderer til madplanen
+  });
   res.json({ ok: true });
 });
 

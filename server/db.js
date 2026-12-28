@@ -1,6 +1,7 @@
 const { DatabaseSync } = require('node:sqlite');
 const path = require('path');
 const fs = require('fs');
+const { findProduct } = require('./text');
 
 const dataDir = process.env.DB_DIR || path.join(__dirname, '../data');
 if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
@@ -11,7 +12,6 @@ db.exec('PRAGMA journal_mode = WAL');
 db.exec('PRAGMA foreign_keys = ON');
 
 // ─── Schema-version ───────────────────────────────────────────────
-const CURRENT_VERSION = 5;
 const version = db.prepare('PRAGMA user_version').get()['user_version'];
 const recipesExists = db.prepare(
   "SELECT name FROM sqlite_master WHERE type='table' AND name='recipes'"
@@ -78,7 +78,7 @@ if (version < 1 && !recipesExists) {
       shop_category TEXT    DEFAULT 'Andet'
     );
   `);
-  db.exec(`PRAGMA user_version = ${CURRENT_VERSION}`);
+  db.exec('PRAGMA user_version = 2');
 
 } else if (version < 2 && recipesExists) {
   // ── Migration fra v1 → v2: tilføj varekatalog ───────────────────
@@ -144,7 +144,7 @@ if (version < 1 && !recipesExists) {
   } finally {
     db.exec('PRAGMA foreign_keys = ON');
   }
-  db.exec(`PRAGMA user_version = ${CURRENT_VERSION}`);
+  db.exec('PRAGMA user_version = 2');
 }
 
 // ── Migration v2 → v3: sources-kolonne på shopping_list ──────────
@@ -225,6 +225,30 @@ if (version < 5) {
     throw e;
   }
   db.exec(`PRAGMA user_version = 5`);
+}
+
+// ── Migration v5 → v6: indkøbslisten peger på produktet, ikke kun navnet ──
+if (version < 6) {
+  db.exec('BEGIN');
+  try {
+    const cols = db.prepare('PRAGMA table_info(shopping_list)').all();
+    if (!cols.some(c => c.name === 'product_id')) {
+      db.exec('ALTER TABLE shopping_list ADD COLUMN product_id INTEGER');
+    }
+    const link = db.prepare('UPDATE shopping_list SET product_id = ? WHERE id = ?');
+    const rows = db.prepare(
+      "SELECT id, name FROM shopping_list WHERE source = 'recipe' AND product_id IS NULL"
+    ).all();
+    for (const row of rows) {
+      const product = findProduct(db, row.name);
+      if (product) link.run(product.id, row.id);
+    }
+    db.exec('PRAGMA user_version = 6');
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
 }
 
 module.exports = db;

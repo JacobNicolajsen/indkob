@@ -18,18 +18,19 @@ function askForKey() {
   return keyPrompt;
 }
 
-async function req(method, path, body, retried = false) {
+async function req(method, path, body, { timeout, retried = false } = {}) {
   const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (timeout) opts.signal = AbortSignal.timeout(timeout);
   if (appKey) opts.headers['X-App-Key'] = appKey;
   if (body !== undefined) opts.body = JSON.stringify(body);
   let res;
   try {
     res = await fetch(BASE + path, opts);
   } catch {
-    throw new Error('Kan ikke nå serveren — er den startet? (npm start)');
+    throw Object.assign(new Error('Ingen forbindelse til serveren'), { offline: true });
   }
   if (res.status === 401 && !retried && await askForKey()) {
-    return req(method, path, body, true);
+    return req(method, path, body, { timeout, retried: true });
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
@@ -73,10 +74,10 @@ export const mealplan = {
 
 // ── Indkøbsliste ─────────────────────────────────────────────────
 export const shoppinglist = {
-  list:         ()            => req('GET', '/shoppinglist'),
+  list:         (opts)        => req('GET', '/shoppinglist', undefined, opts),
   recalculate:  ()            => req('POST', '/shoppinglist/recalculate', {}),
   addItem:      (data)        => req('POST', '/shoppinglist/items', data),
-  toggleCheck:  (id, checked) => req('PUT', `/shoppinglist/items/${id}`, { checked }),
+  toggleCheck:  (id, checked) => req('PUT', `/shoppinglist/items/${id}`, { checked }, { timeout: 8000 }),
   deleteItem:   (id)          => req('DELETE', `/shoppinglist/items/${id}`),
   clear:        (onlyChecked) =>
                   req('DELETE', '/shoppinglist' + (onlyChecked ? '?only_checked=true' : '')),
@@ -104,7 +105,7 @@ export const notes = {
 
 // ── Indstillinger ─────────────────────────────────────────────────
 export const settings = {
-  getAll: ()           => req('GET', '/settings'),
+  getAll: (opts)       => req('GET', '/settings', undefined, opts),
   set:    (key, value) => req('PUT', `/settings/${key}`, { value }),
 };
 

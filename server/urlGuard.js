@@ -6,24 +6,25 @@ const net = require('node:net');
  * ikke på localhost eller interne netværk. Kaster Error med dansk besked.
  */
 
-function isPrivateIp(ip) {
-  // IPv4-mapped IPv6 (::ffff:10.0.0.1) → tjek IPv4-delen
-  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
-  if (mapped) ip = mapped[1];
+const blocked = new net.BlockList();
+for (const [ip, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['127.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16],
+  ['100.64.0.0', 10],   // CGNAT
+  ['169.254.0.0', 16],  // link-local
+  ['192.0.0.0', 24], ['198.18.0.0', 15],
+  ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) blocked.addSubnet(ip, bits, 'ipv4');
+for (const [ip, bits] of [
+  ['::', 127],          // :: og ::1
+  ['fc00::', 7],        // unique local
+  ['fe80::', 10],       // link-local
+  ['ff00::', 8],
+  ['64:ff9b::', 96], ['2002::', 16], // kan pakke en IPv4-adresse ind
+]) blocked.addSubnet(ip, bits, 'ipv6');
 
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||   // CGNAT
-      (a === 169 && b === 254) ||             // link-local
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168);
-  }
-  const low = ip.toLowerCase();
-  return low === '::' || low === '::1' ||
-    low.startsWith('fc') || low.startsWith('fd') ||  // unique local
-    low.startsWith('fe8') || low.startsWith('fe9') ||
-    low.startsWith('fea') || low.startsWith('feb');  // link-local
+/** BlockList tjekker også IPv4-adresser skrevet som IPv6 (::ffff:7f00:1) */
+function isPrivateIp(ip) {
+  return blocked.check(ip, net.isIPv4(ip) ? 'ipv4' : 'ipv6');
 }
 
 async function assertPublicHttpUrl(rawUrl) {
@@ -56,4 +57,21 @@ async function assertPublicHttpUrl(rawUrl) {
   return url;
 }
 
-module.exports = { assertPublicHttpUrl, isPrivateIp };
+/**
+ * fetch der kun henter offentlige adresser — også når siden viderestiller.
+ * Hvert hop tjekkes, før det følges.
+ */
+async function safeFetch(rawUrl, opts = {}, maxRedirects = 5) {
+  let url = rawUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await assertPublicHttpUrl(url);
+    const res = await fetch(url, { ...opts, redirect: 'manual' });
+    const location = res.headers.get('location');
+    if (![301, 302, 303, 307, 308].includes(res.status) || !location) return res;
+    await res.body?.cancel();
+    url = new URL(location, url).href;
+  }
+  throw new Error('Siden viderestiller for mange gange');
+}
+
+module.exports = { safeFetch, assertPublicHttpUrl, isPrivateIp };

@@ -59,7 +59,11 @@ function saveExpanded(set) {
   sessionStorage.setItem(STORAGE_KEY, JSON.stringify([...set]));
 }
 
+let renderSeq = 0; // kun den nyeste visning må tegne — svar kan komme i forkert rækkefølge
+
 export async function renderMealplan(container) {
+  if (!container.isConnected) return; // siden er forladt imens
+  const seq = ++renderSeq;
   const week = weekDates(weekOffset);
   setTopActions([
     { icon: 'printer', label: 'Print madplan', onClick: () => openMealplanPrintSheet(week[0], week[6]) },
@@ -72,9 +76,12 @@ export async function renderMealplan(container) {
   try {
     entries = await mealplan.list(week[0], week[6]);
   } catch (e) {
+    if (seq !== renderSeq) return;
     container.innerHTML = errorHtml(e.message);
     return;
   }
+
+  if (seq !== renderSeq) return;
 
   const lookup = {};
   for (const e of entries) lookup[`${e.date}|${e.meal_type}`] = e;

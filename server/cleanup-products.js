@@ -3,6 +3,8 @@
 //   node server/cleanup-products.js          → tørkørsel, ændrer intet
 //   node server/cleanup-products.js --apply  → gennemfører ændringerne
 //
+// Med --apply tages der først en backup af databasen.
+//
 // 1. Fjerner tilberedningsbeskrivelser fra navne
 //    ("Gulerødder, skåret i skiver" → "Gulerødder")
 // 2. Slår dubletter sammen og flytter opskrift-ingredienser over på
@@ -159,32 +161,54 @@ if (!APPLY) {
 }
 
 // ── Gennemfør ─────────────────────────────────────────────────────
+// Backup før ændringer — VACUUM INTO giver en konsistent kopi selv i WAL-mode
+const stamp  = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+const backup = path.join(dataDir, `indkob-backup-${stamp}.db`);
+db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`);
+console.log(`\nBackup gemt: ${backup}`);
+
+// Indkøbslisten peger på produkter, når appen har kørt med den nyeste databaseversion
+const listHasProduct = db.prepare('PRAGMA table_info(shopping_list)').all()
+  .some(c => c.name === 'product_id');
+
 // Rækkefølgen er vigtig: dubletter fjernes FØR omdøbning, ellers
 // kolliderer et renset navn med den dublet der endnu ikke er slettet.
 db.exec('BEGIN');
 try {
+  // Har en opskrift allerede præcis samme linje med den bevarede vare, er dublettens
+  // linje overflødig. Opskrifter uden dubletter røres ikke — samme ingrediens kan
+  // med vilje stå to gange (fx olie til både dej og fyld).
+  const dropSame = db.prepare(`
+    DELETE FROM recipe_ingredients WHERE product_id = :drop AND EXISTS (
+      SELECT 1 FROM recipe_ingredients k
+      WHERE k.recipe_id = recipe_ingredients.recipe_id AND k.product_id = :keep
+        AND k.amount IS recipe_ingredients.amount AND k.unit IS recipe_ingredients.unit
+    )
+  `);
+  const repointList = listHasProduct &&
+    db.prepare('UPDATE shopping_list SET product_id = ? WHERE product_id = ?');
   const repoint = db.prepare('UPDATE recipe_ingredients SET product_id = ? WHERE product_id = ?');
   const del     = db.prepare('DELETE FROM products WHERE id = ?');
 
   for (const m of merges) {
     for (const d of m.drop) {
+      dropSame.run({ drop: d.id, keep: m.keep.id });
       repoint.run(m.keep.id, d.id);
+      if (repointList) repointList.run(m.keep.id, d.id);
       del.run(d.id);
     }
   }
-
-  // Sammenlægning kan give samme ingrediens to gange i én opskrift.
-  db.exec(`
-    DELETE FROM recipe_ingredients WHERE id NOT IN (
-      SELECT MIN(id) FROM recipe_ingredients
-      GROUP BY recipe_id, product_id, IFNULL(amount, -1), unit
-    )
-  `);
 
   const rename = db.prepare('UPDATE products SET name = ? WHERE id = ?');
   const dropped = new Set(merges.flatMap(m => m.drop.map(d => d.id)));
   for (const r of renames) {
     if (!dropped.has(r.id)) rename.run(r.to, r.id);
+  }
+  if (listHasProduct) {
+    db.exec(`
+      UPDATE shopping_list SET name = (SELECT name FROM products WHERE id = product_id)
+      WHERE source = 'recipe' AND product_id IN (SELECT id FROM products)
+    `);
   }
 
   db.exec('COMMIT');

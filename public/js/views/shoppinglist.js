@@ -5,6 +5,7 @@ import {
 } from '../ui.js';
 import { SHOP_CATEGORIES, CAT_EMOJI, catOptions } from '../constants.js';
 import { productFields } from '../productFields.js';
+import { loadSnapshot, saveSnapshot, applyPending, queueCheck, flushChecks } from '../offline.js';
 
 let items = [];
 let categoryOrder = null; // brugerdefineret butik-rækkefølge (fra settings)
@@ -21,20 +22,41 @@ export async function renderShoppinglist(container) {
     { icon: 'printer', label: 'Print indkøbsliste', onClick: printShoppingList },
     { icon: 'more',    label: 'Flere muligheder',   onClick: () => showMenu(container) },
   ]);
+  current = container;
   container.innerHTML = loadingHtml('Henter indkøbsliste…');
 
+  const snapshot = loadSnapshot();
+  // Med en gemt liste ventes der kun kort på et dårligt signal
+  const opts = snapshot ? { timeout: 6000 } : undefined;
+  offlineSince = null;
   try {
-    const [list, settings] = await Promise.all([api.list(), settingsApi.getAll().catch(() => null)]);
-    items = list;
+    const { offline } = await flushChecks();
+    if (offline && snapshot) throw Object.assign(new Error('Ingen forbindelse'), { offline });
+    const [list, settings] = await Promise.all([api.list(opts), settingsApi.getAll(opts).catch(() => null)]);
+    items = applyPending(list);
     try { if (settings) categoryOrder = JSON.parse(settings.category_order || 'null'); } catch { /* behold */ }
   } catch (e) {
-    container.innerHTML = errorHtml(e.message);
-    return;
+    if (!e.offline || !snapshot) {
+      container.innerHTML = errorHtml(e.message);
+      return;
+    }
+    items = applyPending(snapshot.items);
+    categoryOrder = snapshot.categoryOrder;
+    offlineSince = snapshot.savedAt;
   }
   renderList(container);
 }
 
+let current = null;      // den viste container — så listen kan hentes igen, når nettet er tilbage
+let offlineSince = null; // tidspunkt for den gemte liste, når der ikke er forbindelse
+
+addEventListener('online', async () => {
+  if (current?.isConnected) renderShoppinglist(current);
+  else flushChecks();
+});
+
 function renderList(container) {
+  if (!offlineSince) saveSnapshot(items, categoryOrder);
   const add = fab('Tilføj vare', () => openAddItemSheet(container));
 
   if (items.length === 0) {
@@ -59,7 +81,13 @@ function renderList(container) {
   };
   update();
 
+  const offline = offlineSince ? [el(`
+    <div class="notice" role="status" style="margin-bottom:16px">${icon('alert')}<span>Ingen forbindelse. Du ser listen fra
+      ${esc(new Date(offlineSince).toLocaleString('da-DK', { weekday: 'long', hour: '2-digit', minute: '2-digit' }))}.
+      Afkrydsninger gemmes og sendes senere.</span></div>`)] : [];
+
   container.replaceChildren(
+    ...offline,
     progress,
     categorySections(items, item => buildShopItem(item, container, update), orderedCategories()),
     add,
@@ -95,15 +123,15 @@ function buildShopItem(item, container, update) {
 
   const box = li.querySelector('input');
   box.addEventListener('change', async () => {
-    const checked = box.checked;
-    item.checked = checked;
+    item.checked = box.checked;
     update();
-    try {
-      await api.toggleCheck(item.id, checked);
-    } catch {
-      item.checked = box.checked = !checked;
-      update();
-      toast('Kunne ikke gemme afkrydsningen. Prøv igen.');
+    queueCheck(item.id, item.checked);
+    if (!offlineSince) saveSnapshot(items, categoryOrder);
+    const { failed } = await flushChecks();
+    if (failed.length) {
+      // Fx fjernet på en anden telefon — hent den rigtige liste
+      toast('Listen er ændret et andet sted og hentes igen');
+      if (container.isConnected) renderShoppinglist(container);
     }
   });
 

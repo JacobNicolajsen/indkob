@@ -1,4 +1,4 @@
-const CACHE = 'indkob-v13';
+const CACHE = 'indkob-v14';
 
 const STATIC = [
   '/indkob/',
@@ -6,6 +6,7 @@ const STATIC = [
   '/indkob/js/api.js',
   '/indkob/js/ui.js',
   '/indkob/js/icons.js',
+  '/indkob/js/offline.js',
   '/indkob/js/productFields.js',
   '/indkob/js/constants.js',
   '/indkob/js/recipeFormat.js',
@@ -17,6 +18,7 @@ const STATIC = [
   '/indkob/js/views/staples.js',
   '/indkob/css/app.css',
   '/indkob/manifest.json',
+  '/indkob/icons/icon.svg',
 ];
 
 // ── Install: pre-cache alle app-filer ────────────────────────────

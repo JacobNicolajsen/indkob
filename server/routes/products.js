@@ -1,20 +1,15 @@
 const express = require('express');
 const router  = express.Router();
 const db      = require('../db');
+const { fold, findProduct } = require('../text');
+const { tx } = require('../shoppingHelper');
 
 // GET /api/products?search=
 router.get('/', (req, res) => {
   const { search } = req.query;
-  let query  = 'SELECT * FROM products WHERE 1=1';
-  const params = [];
-
-  if (search) {
-    query += ' AND name LIKE ?';
-    params.push(`%${search}%`);
-  }
-  query += ' ORDER BY shop_category, name COLLATE NOCASE';
-
-  res.json(db.prepare(query).all(...params));
+  const q = fold(search);
+  res.json(db.prepare('SELECT * FROM products ORDER BY shop_category, name COLLATE NOCASE').all()
+    .filter(p => !q || fold(p.name).includes(q)));
 });
 
 // GET /api/products/:id
@@ -28,6 +23,7 @@ router.get('/:id', (req, res) => {
 router.post('/', (req, res) => {
   const { name, default_unit = 'stk', shop_category = 'Andet' } = req.body;
   if (!name?.trim()) return res.status(400).json({ error: 'Navn er påkrævet' });
+  if (findProduct(db, name)) return res.status(409).json({ error: `"${name}" findes allerede i kataloget` });
 
   try {
     const info = db.prepare(
@@ -42,13 +38,23 @@ router.post('/', (req, res) => {
 // PUT /api/products/:id
 router.put('/:id', (req, res) => {
   const { name, default_unit, shop_category } = req.body;
-  const existing = db.prepare('SELECT id FROM products WHERE id = ?').get(req.params.id);
+  const existing = db.prepare('SELECT id, name FROM products WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Produkt ikke fundet' });
+  if (!name?.trim()) return res.status(400).json({ error: 'Navn er påkrævet' });
+  if (fold(name) !== fold(existing.name) && findProduct(db, name)) {
+    return res.status(409).json({ error: `"${name}" findes allerede i kataloget` });
+  }
 
   try {
-    db.prepare(
-      'UPDATE products SET name=?, default_unit=?, shop_category=? WHERE id=?'
-    ).run(name?.trim() || '', default_unit || 'stk', shop_category || 'Andet', req.params.id);
+    tx(db, () => {
+      db.prepare(
+        'UPDATE products SET name=?, default_unit=?, shop_category=? WHERE id=?'
+      ).run(name.trim(), default_unit || 'stk', shop_category || 'Andet', req.params.id);
+      // Varen skal hedde og ligge det samme på indkøbslisten
+      db.prepare(
+        "UPDATE shopping_list SET name=?, shop_category=? WHERE product_id=? AND source='recipe'"
+      ).run(name.trim(), shop_category || 'Andet', req.params.id);
+    });
     res.json({ ok: true });
   } catch {
     res.status(409).json({ error: `"${name}" findes allerede i kataloget` });

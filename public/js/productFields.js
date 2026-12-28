@@ -1,9 +1,9 @@
-import { products as productsApi } from './api.js';
+import { products as productsApi, shoppinglist } from './api.js';
 import { SHOP_CATEGORIES, catOptions } from './constants.js';
 import { el, esc, catIcon, fieldError } from './ui.js';
 
 /**
- * Felter til en vare (navn med forslag fra kataloget, mængde, enhed, kategori).
+ * Felter til en vare (navn med forslag fra varebiblioteket og kataloget, mængde, enhed, kategori).
  * Bruges af både indkøbsliste og basisvarer.
  * read() returnerer varen — eller null, hvis navnet mangler (fejlen vises ved feltet).
  */
@@ -13,7 +13,7 @@ export function productFields() {
       <div class="form-group">
         <label class="form-label" for="pf-name">Varenavn</label>
         <input class="form-input" id="pf-name" placeholder="fx Mælk" autocomplete="off" required>
-        <ul class="suggestions" aria-label="Forslag fra kataloget"></ul>
+        <ul class="suggestions" aria-label="Forslag"></ul>
       </div>
       <div class="form-row">
         <div class="form-group">
@@ -37,6 +37,9 @@ export function productFields() {
   const cat    = root.querySelector('#pf-cat');
   const sugg   = root.querySelector('.suggestions');
 
+  // Varebiblioteket er husstandens egne varer — de foreslås før kataloget
+  const library = shoppinglist.library.list().catch(() => []);
+
   let timer;
   name.addEventListener('input', () => {
     clearTimeout(timer);
@@ -45,7 +48,15 @@ export function productFields() {
 
     timer = setTimeout(async () => {
       let matches = [];
-      try { matches = await productsApi.list({ search: q }); } catch { return; }
+      try {
+        const [own, catalog] = await Promise.all([library, productsApi.list({ search: q })]);
+        const lower = q.toLocaleLowerCase('da-DK');
+        const seen  = new Set();
+        matches = [...own.map(i => ({ ...i, default_unit: i.unit })), ...catalog].filter(m => {
+          const key = m.name.toLocaleLowerCase('da-DK');
+          return key.includes(lower) && !seen.has(key) && seen.add(key);
+        });
+      } catch { return; }
       if (name.value.trim() !== q) return; // der er skrevet videre imens
       sugg.replaceChildren(...matches.slice(0, 6).map(m => {
         const li = el(`
