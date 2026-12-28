@@ -1,4 +1,4 @@
-const CACHE = 'indkob-v15';
+const CACHE = 'indkob-v16';
 
 const STATIC = [
   '/indkob/',
@@ -6,6 +6,7 @@ const STATIC = [
   '/indkob/js/api.js',
   '/indkob/js/ui.js',
   '/indkob/js/icons.js',
+  '/indkob/js/pdf.js',
   '/indkob/js/offline.js',
   '/indkob/js/productFields.js',
   '/indkob/js/constants.js',

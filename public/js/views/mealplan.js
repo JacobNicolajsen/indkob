@@ -3,6 +3,7 @@ import {
   el, esc, icon, recipeImage, openSheet, closeSheet, toast, setTopActions, printHtml,
   loadingHtml, emptyHtml, errorHtml, searchField, stepperHtml, wireStepper, withBusy, fieldError,
 } from '../ui.js';
+import { mealplanPdf } from '../pdf.js';
 
 const MEAL_LABEL = { breakfast: 'Morgenmad', lunch: 'Frokost', dinner: 'Aftensmad' };
 const EXTRA_MEALS = ['breakfast', 'lunch'];
@@ -699,6 +700,22 @@ ${daysHtml}
 <p class="foot">Udskrevet ${new Date().toLocaleDateString('da-DK')}</p>
 </div>`;
 
-  await printHtml(html);
+  await printHtml(html, 'Madplan.pdf', () => mealplanPdf({
+    title: 'Madplan',
+    sub: `${fromLbl} – ${toLbl}`,
+    days: days.map(ds => {
+      const d = new Date(ds + 'T00:00:00');
+      return {
+        name: DAY_NAMES[d.getDay()],
+        date: d.toLocaleDateString('da-DK', { day: 'numeric', month: 'long' }),
+        meals: MEAL_ORDER.filter(mt => lookup[ds]?.[mt]).map(mt => {
+          const e = lookup[ds][mt];
+          return { label: MEAL_LABEL[mt], name: e.recipe_name, servings: `${e.servings} pers.` };
+        }),
+        events: icsByDate[ds].map(ev => `${ev.time ? ev.time + ' ' : ''}${ev.summary}`),
+        note: notesByDate[ds],
+      };
+    }),
+  }));
 }
 

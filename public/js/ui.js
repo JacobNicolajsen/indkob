@@ -288,8 +288,13 @@ export function wireStepper(root, value, onChange) {
 // Vises som et lag i selve appen: installerede apps og flere browsere afviser
 // at navigere til en blob:-side. Shadow DOM holder appens og printets CSS adskilt;
 // app.css skjuler resten af appen, når der printes.
+//
+// Åbnet fra hjemmeskærmen på iPhone/iPad gør window.print() ingenting. Dér sendes
+// en PDF til delemenuen, som har "Udskriv". makePdf() returnerer PDF'en som Blob.
 
-export async function printHtml(bodyHtml) {
+export async function printHtml(bodyHtml, filename, makePdf) {
+  const viaShare = navigator.standalone === true; // findes kun på iOS
+
   // Luk sheets og lad deres history.back() falde på plads, ellers lukker den printvisningen igen
   if (history.state?.sheet) {
     const settled = new Promise(r => {
@@ -318,11 +323,13 @@ export async function printHtml(bodyHtml) {
       font:600 1rem system-ui,sans-serif;cursor:pointer;
     }
     .ptb .pbtn{background:#fff;color:#064E3B;border-color:#fff}
+    .ptb span{font:.875rem/1.3 system-ui,sans-serif}
     @media print{.ptb{display:none}}
   </style>
   <div class="ptb">
     <button type="button" data-back>Tilbage</button>
     <button type="button" class="pbtn">Print</button>
+    ${viaShare ? '<span>Vælg “Udskriv” i menuen, der åbner</span>' : ''}
   </div>
   <div id="print-overlay">${bodyHtml}</div>`;
 
@@ -341,7 +348,19 @@ export async function printHtml(bodyHtml) {
   addEventListener('keydown', onKey);
 
   root.querySelector('[data-back]').addEventListener('click', () => history.back());
-  root.querySelector('.pbtn').addEventListener('click', () => window.print());
+  // PDF'en laves på forhånd: iOS kræver, at delemenuen åbnes direkte fra trykket
+  let file = null;
+  if (viaShare) {
+    try { file = new File([makePdf()], filename, { type: 'application/pdf' }); } catch (e) { console.error(e); }
+  }
+  root.querySelector('.pbtn').addEventListener('click', async () => {
+    if (!viaShare) return window.print();
+    if (!file || !navigator.canShare?.({ files: [file] })) {
+      return toast('Kan ikke printe herfra. Åbn appen i Safari og print derfra.', 6000);
+    }
+    try { await navigator.share({ files: [file] }); }
+    catch (e) { if (e.name !== 'AbortError') toast('Delemenuen kunne ikke åbnes: ' + e.message, 6000); }
+  });
   app.inert = true;
   document.body.appendChild(host);
   root.querySelector('.pbtn').focus({ preventScroll: true });

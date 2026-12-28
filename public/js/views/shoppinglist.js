@@ -3,6 +3,7 @@ import {
   el, esc, icon, catIcon, categorySections, amountText, openSheet, closeSheet, confirmDelete, toast,
   setTopActions, fab, printHtml, loadingHtml, emptyHtml, errorHtml, withBusy, fieldError,
 } from '../ui.js';
+import { shoppingListPdf } from '../pdf.js';
 import { SHOP_CATEGORIES, CAT_EMOJI, catOptions } from '../constants.js';
 import { productFields } from '../productFields.js';
 import { loadSnapshot, saveSnapshot, applyPending, queueCheck, flushChecks } from '../offline.js';
@@ -357,7 +358,15 @@ h1{font-size:1.4rem;font-weight:700;margin-bottom:2px}
 <p class="foot">Udskrevet ${new Date().toLocaleDateString('da-DK', {weekday:'long',day:'numeric',month:'long',year:'numeric'})}</p>
 </div>`;
 
-  printHtml(html);
+  const pdfCats = cats => cats.map(cat => ({
+    title: cat,
+    items: groups[cat].map(i => ({ name: i.name, amount: amountText(i), checked: !!i.checked })),
+  }));
+  printHtml(html, 'Indkøbsliste.pdf', () => shoppingListPdf({
+    title: 'Indkøbsliste',
+    sub: `${unchecked} af ${items.length} varer mangler · ${dateStr}`,
+    columns: [pdfCats(activeCats.slice(0, mid)), pdfCats(activeCats.slice(mid))],
+  }));
 }
 
 async function openLibrarySheet() {
