@@ -1,6 +1,6 @@
 import { recipes as api, ai } from '../api.js';
 import {
-  el, esc, safeUrl, icon, catIcon, recipeImage, openSheet, closeSheet, confirmDelete, toast, setTopActions, fab,
+  el, esc, safeUrl, icon, catIcon, recipeImage, openSheet, closeSheet, confirmDelete, toast, setTopActions,
   loadingHtml, emptyHtml, errorHtml, searchField, withBusy, fieldError,
 } from '../ui.js';
 import { openProductPicker } from './catalog.js';
@@ -107,8 +107,11 @@ export async function renderRecipes(container) {
     timer = setTimeout(load, 300);
   });
 
-  setTopActions([{ icon: 'link', label: 'Importer fra link eller foto', onClick: () => openAiImport(load) }]);
-  container.replaceChildren(search, filters, results, fab('Ny opskrift', () => openRecipeForm(null, load)));
+  setTopActions([
+    { icon: 'plus', label: 'Ny opskrift', onClick: () => openRecipeForm(null, load) },
+    { icon: 'link', label: 'Importer fra link eller foto', onClick: () => openAiImport(load) },
+  ]);
+  container.replaceChildren(search, filters, results);
   await load();
 }
 
