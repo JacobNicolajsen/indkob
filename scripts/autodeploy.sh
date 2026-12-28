@@ -19,6 +19,9 @@ DEPLOYED=$(cat "$STATE")
 [ "$DEPLOYED" = "$REMOTE" ] && [ "$LOCAL" = "$REMOTE" ] && exit 0
 
 echo "=== $(date '+%F %T') deploy $DEPLOYED -> $REMOTE"
+# npm install på serveren kan ændre package-lock.json, og så nægter git at opdatere den.
+# Filen fra GitHub er altid den rigtige.
+git checkout -- package-lock.json
 git merge --ff-only origin/main || exit 1
 
 # npm install kun når package.json/package-lock.json er ændret (kør i nodevenv)
