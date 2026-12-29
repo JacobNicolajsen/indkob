@@ -1,4 +1,4 @@
-const CACHE = 'indkob-v16';
+const CACHE = 'indkob-v17';
 
 const STATIC = [
   '/indkob/',

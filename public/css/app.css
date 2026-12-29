@@ -50,6 +50,11 @@
   --nav-h: 64px;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-top:    env(safe-area-inset-top, 0px);
+
+  /* Skærmens højde. Overstyres på iPhone fra hjemmeskærmen, se nedenfor */
+  --page-h: 100%;
+  --app-h:  100dvh;
+  --bottom: 0px; /* skærmens bund for position: fixed */
 }
 
 @media (prefers-color-scheme: dark) {
@@ -79,10 +84,19 @@
   }
 }
 
-/* I standalone-mode (iPhone) er bundluften bevidst fjernet, så menuen
-   flugter visuelt med Safari-udgaven. */
-@media (display-mode: standalone) {
-  :root { --safe-bottom: 0px; }
+/* Åbnet fra hjemmeskærmen på iPhone regner iOS 100%, 100dvh og position: fixed
+   for korte med statuslinjens højde, og ikke ens fra gang til gang. Så bliver
+   menuen skåret over eller svæver over bunden. 100vh er hele skærmen. */
+@supports (-webkit-touch-callout: none) {
+  @media (display-mode: standalone) {
+    :root {
+      --page-h: 100vh;
+      --app-h:  100vh;
+      --bottom: calc(100% - 100vh);
+      /* Lidt tættere på hjemmestregen end iOS' fulde bundluft */
+      --safe-bottom: max(0px, env(safe-area-inset-bottom, 0px) - 12px);
+    }
+  }
 }
 
 /* =====================================================
@@ -96,9 +110,10 @@
 
 [hidden] { display: none !important; }
 
+html { height: var(--page-h); }
+body { height: 100%; }
 html, body {
   margin: 0;
-  height: 100%;
   overflow: hidden;
   background: var(--bg);
   color: var(--ink);
@@ -163,7 +178,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 
 #app {
   display: grid;
-  height: 100dvh;
+  height: var(--app-h);
   grid-template: "top" auto "view" minmax(0, 1fr) "nav" auto / minmax(0, 1fr);
 }
 
@@ -284,7 +299,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .fab {
   position: fixed;
   right: var(--gutter);
-  bottom: calc(var(--nav-h) + var(--safe-bottom) + 16px);
+  bottom: calc(var(--bottom) + var(--nav-h) + var(--safe-bottom) + 16px);
   z-index: 10;
   display: flex;
   align-items: center;
@@ -537,7 +552,7 @@ button.list-item:active { background: var(--surface-2); }
 #toast-root {
   position: fixed;
   left: 16px; right: 16px;
-  bottom: calc(var(--nav-h) + var(--safe-bottom) + 84px);
+  bottom: calc(var(--bottom) + var(--nav-h) + var(--safe-bottom) + 84px);
   z-index: 1100; /* også over printvisningen */
   display: grid;
   justify-items: center;
@@ -560,7 +575,7 @@ button.list-item:active { background: var(--surface-2); }
 
 .overlay {
   position: fixed;
-  inset: 0;
+  inset: 0 0 var(--bottom);
   z-index: 20;
   display: flex;
   align-items: flex-end;
@@ -576,7 +591,7 @@ button.list-item:active { background: var(--surface-2); }
   flex-direction: column;
   width: 100%;
   max-width: 640px;
-  max-height: calc(100dvh - var(--safe-top) - 24px);
+  max-height: calc(var(--app-h) - var(--safe-top) - 24px);
   border-radius: var(--r-lg) var(--r-lg) 0 0;
   background: var(--surface);
   animation: sheet-in var(--enter);
@@ -584,7 +599,7 @@ button.list-item:active { background: var(--surface-2); }
 @keyframes sheet-in { from { transform: translateY(48px); opacity: 0; } }
 
 /* Fast fuld højde til søgning, så resultater ikke gemmes bag tastaturet */
-.overlay--tall .sheet { height: calc(100dvh - var(--safe-top) - 24px); }
+.overlay--tall .sheet { height: calc(var(--app-h) - var(--safe-top) - 24px); }
 .overlay--tall .sheet-body { padding-top: 0; }
 
 .sheet-head {
@@ -942,8 +957,8 @@ button.list-item:active { background: var(--surface-2); }
 @media (min-width: 640px) {
   :root { --gutter: 24px; }
   .overlay { align-items: center; padding: 24px; }
-  .sheet { border-radius: var(--r-lg); max-height: calc(100dvh - 48px); }
-  .overlay--tall .sheet { height: min(760px, calc(100dvh - 48px)); }
+  .sheet { border-radius: var(--r-lg); max-height: calc(var(--app-h) - 48px); }
+  .overlay--tall .sheet { height: min(760px, calc(var(--app-h) - 48px)); }
   .recipe-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
 }
 
@@ -961,8 +976,8 @@ button.list-item:active { background: var(--surface-2); }
     overflow-y: auto;
   }
   .nav-btn { flex: 0 0 auto; border-radius: var(--r-md); }
-  .fab { bottom: 24px; right: 32px; }
-  #toast-root { bottom: 96px; }
+  .fab { bottom: calc(var(--bottom) + 24px); right: 32px; }
+  #toast-root { bottom: calc(var(--bottom) + 96px); }
   .view-mealplan, .view-recipes { max-width: 1120px; }
   .view-mealplan .days { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); align-items: start; }
   .week-suggest { width: auto; }
@@ -985,7 +1000,7 @@ button.list-item:active { background: var(--surface-2); }
 /* ── Printvisning (indholdet har sin egen CSS i ui.js) ─────────── */
 #print-root {
   position: fixed;
-  inset: 0;
+  inset: 0 0 var(--bottom);
   z-index: 1000;
   overflow-y: auto;
   color-scheme: light;
